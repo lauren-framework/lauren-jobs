@@ -1,0 +1,65 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-added-large-files
+        args: ["--maxkb=512"]
+      - id: check-case-conflict
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+      - id: check-json
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+        exclude: \.md$
+      - id: mixed-line-ending
+        args: ["--fix=lf"]
+      - id: detect-private-key
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.15.12
+    hooks:
+      - id: ruff
+        name: ruff (lint, autofix)
+        args: ["--fix", "--exit-non-zero-on-fix"]
+        types_or: [python, pyi]
+      - id: ruff-format
+        name: ruff (format)
+        types_or: [python, pyi]
+
+  - repo: https://github.com/pre-commit/mirrors-mypy
+    rev: v1.13.0
+    hooks:
+      - id: mypy
+        name: mypy (lauren_jobs package)
+        files: ^src/
+        args: ["--config-file=pyproject.toml"]
+        additional_dependencies: []
+        # Add any stubs or optional extras required by mypy here, e.g.:
+        #   - "types-redis"
+
+  - repo: https://github.com/adrienverge/yamllint
+    rev: v1.35.1
+    hooks:
+      - id: yamllint
+        name: yamllint (.github/)
+        files: ^\.github/.*\.ya?ml$
+        args: ["-c=.yamllint.yaml"]
+
+  - repo: local
+    hooks:
+      - id: llms-full-txt-sync
+        name: llms-full.txt is in sync with lauren_jobs.__all__
+        entry: python scripts/check_llms_full.py
+        language: python
+        pass_filenames: false
+        files: ^(src/lauren_jobs/.*\.py|llms-full\.txt)$
+        additional_dependencies:
+          - "-e ."
+
+      - id: nox-list
+        name: nox sessions still parse
+        entry: bash -c 'python3 -c "import ast; ast.parse(open(\"noxfile.py\").read())" && python3 -c "import tomllib, pathlib; tomllib.loads(pathlib.Path(\"pyproject.toml\").read_text())"'
+        language: system
+        pass_filenames: false
+        files: ^(noxfile\.py|pyproject\.toml)$

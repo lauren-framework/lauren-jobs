@@ -1,0 +1,31 @@
+# lauren-jobs
+
+> TODO: one-sentence description of this Lauren companion package.
+
+lauren-jobs extends the [Lauren web framework](https://github.com/lauren-framework/lauren-framework)
+with TODO.  It integrates through Lauren's DI container — inject
+`JobsService` wherever `@injectable` is resolved.
+
+## Quick start
+
+    pip install lauren-jobs
+
+    from lauren_jobs import JobsModule
+    from lauren import LaurenFactory, module
+
+    @module(imports=[JobsModule.for_root()])
+    class AppModule: pass
+
+    app = LaurenFactory.create(AppModule)
+
+## Key symbols
+
+- `JobsModule` — module factory, call `.for_root(config)` or `.for_testing()`
+- `JobsService` — injectable singleton; TODO
+- `JobsConfig` — configuration dataclass
+
+## Links
+
+- Full reference: https://raw.githubusercontent.com/lauren-framework/lauren-jobs/main/llms-full.txt
+- Docs: https://github.com/lauren-framework/lauren-jobs
+- Source: src/lauren_jobs/

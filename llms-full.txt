@@ -1,0 +1,61 @@
+# lauren-jobs — complete reference
+
+## JobsModule
+
+```python
+class JobsModule
+```
+
+Module factory for lauren-jobs.  Call `.for_root(config)` and place the
+result in `imports=[]` of your root `@module`.
+
+### `JobsModule.for_root`
+
+```python
+@classmethod
+def for_root(cls, config: JobsConfig | None = None) -> type
+```
+
+Returns a wired `@module` instance.  Exports `JobsService`.
+
+### `JobsModule.for_testing`
+
+```python
+@classmethod
+def for_testing(cls) -> type
+```
+
+Returns a module wired with safe test defaults (no external calls).
+
+---
+
+## JobsService
+
+```python
+@injectable(scope=Scope.SINGLETON)
+class JobsService
+```
+
+TODO: describe what this service does.
+
+Inject via constructor::
+
+    def __init__(self, svc: JobsService) -> None:
+        self.svc = svc
+
+---
+
+## JobsConfig
+
+```python
+@dataclass
+class JobsConfig
+```
+
+Configuration for `JobsService`.
+
+### Fields
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `example_setting` | `str` | `"default"` | TODO: describe |

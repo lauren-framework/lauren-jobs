@@ -1,0 +1,106 @@
+site_name: "lauren-jobs"
+site_description: "TODO: short description"
+site_url: "https://lauren-jobs.lauren-py.dev"
+repo_url: "https://github.com/lauren-framework/lauren-jobs"
+repo_name: "lauren-framework/lauren-jobs"
+edit_uri: edit/main/docs/
+
+docs_dir: docs
+site_dir: site
+
+theme:
+  name: material
+  palette:
+    - scheme: default
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  font:
+    text: Inter
+    code: JetBrains Mono
+  features:
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.sections
+    - navigation.expand
+    - navigation.indexes
+    - navigation.top
+    - toc.follow
+    - content.code.copy
+    - content.code.annotate
+    - search.highlight
+    - search.share
+
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [src]
+          options:
+            docstring_style: google
+            show_source: true
+            show_root_heading: true
+            show_root_full_path: false
+            show_symbol_type_heading: true
+            show_symbol_type_toc: true
+            members_order: source
+            separate_signature: true
+            unwrap_annotated: true
+            merge_init_into_class: true
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.tabbed:
+      alternate_style: true
+  - tables
+  - toc:
+      permalink: true
+
+# ── Navigation ───────────────────────────────────────────────────────────────
+# Adjust the nav tree to match the actual pages you write.
+# Every .md listed here must exist under docs/.
+nav:
+  - Home: index.md
+  - Getting Started:
+    - getting-started/index.md
+    - Installation: getting-started/installation.md
+    - Quick Start: getting-started/quick-start.md
+  - Guides:
+    - guides/index.md
+    - "TODO: guide title": guides/quickstart.md
+  - API Reference:
+    - reference/index.md
+  - Generated Reference:
+    - generated-reference/index.md
+  - Development:
+    - development/index.md
+    - Release Process: development/release.md
+    - Versioning: development/versioning.md
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: "https://github.com/lauren-framework/lauren-jobs"
+  version:
+    provider: mike
+
+copyright: "Copyright &copy; 2025 Lauren Contributors"
