@@ -1,0 +1,44 @@
+# setuptools-only: this project builds with setuptools (setuptools-scm derives the
+# version from the git tag), so this file is live. Hatchling would ignore it.
+include LICENSE
+include README.md
+include CHANGELOG.md
+include pyproject.toml
+include uv.lock
+include llms.txt
+include llms-full.txt
+include mkdocs.yml
+
+recursive-include src/lauren_jobs *.py *.typed
+recursive-include tests *.py
+recursive-include scripts *.py
+recursive-include docs *.md
+
+prune .cache
+prune .agenthicc
+prune .nox
+prune .venv
+prune dist
+prune build
+prune site
+prune htmlcov
+prune .github
+prune skills
+
+# Development-only files. They belong in the repository, not in a user's sdist.
+exclude .python-version
+exclude .editorconfig
+exclude .markdownlint.yaml
+exclude .pre-commit-config.yaml
+global-exclude .yamllint*
+exclude AGENTS.md
+exclude CLAUDE.md
+exclude CONTRIBUTING.md
+exclude docs-requirements.txt
+exclude noxfile.py
+exclude setup.cfg
+exclude skills-lock.json
+
+global-exclude __pycache__
+global-exclude *.py[cod]
+global-exclude .DS_Store

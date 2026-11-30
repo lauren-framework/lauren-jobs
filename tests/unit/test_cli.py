@@ -51,7 +51,9 @@ def test_work_runs_jobs_for_every_kind_of_target(out_file: Path) -> None:
         assert code == EXIT_OK, stderr
 
 
-def test_work_accepts_an_app_or_a_context_object(out_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_work_accepts_an_app_or_a_context_object(
+    out_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     app = LaurenFactory.create(cli_app.build_module())
     monkeypatch.setattr(cli_app, "PREBUILT_APP", app, raising=False)
     code, stdout, _ = _run(
@@ -60,7 +62,10 @@ def test_work_accepts_an_app_or_a_context_object(out_file: Path, monkeypatch: py
     assert code == EXIT_OK and "2 job(s) processed" in stdout
 
     monkeypatch.setattr(
-        cli_app, "PREBUILT_CTX", LaurenFactory.create(cli_app.build_module()).context(), raising=False
+        cli_app,
+        "PREBUILT_CTX",
+        LaurenFactory.create(cli_app.build_module()).context(),
+        raising=False,
     )
     code, stdout, _ = _run(
         "work", "tests.cli_app:PREBUILT_CTX", "--allow-private-backend", "--stop-when-empty"
@@ -70,13 +75,20 @@ def test_work_accepts_an_app_or_a_context_object(out_file: Path, monkeypatch: py
     monkeypatch.setattr(
         cli_app, "make_app", lambda: LaurenFactory.create(cli_app.build_module()), raising=False
     )
-    code, _, _ = _run("work", "tests.cli_app:make_app", "--allow-private-backend", "--stop-when-empty")
+    code, _, _ = _run(
+        "work", "tests.cli_app:make_app", "--allow-private-backend", "--stop-when-empty"
+    )
     assert code == EXIT_OK
 
     monkeypatch.setattr(
-        cli_app, "make_ctx", lambda: LaurenFactory.create(cli_app.build_module()).context(), raising=False
+        cli_app,
+        "make_ctx",
+        lambda: LaurenFactory.create(cli_app.build_module()).context(),
+        raising=False,
     )
-    code, _, _ = _run("work", "tests.cli_app:make_ctx", "--allow-private-backend", "--stop-when-empty")
+    code, _, _ = _run(
+        "work", "tests.cli_app:make_ctx", "--allow-private-backend", "--stop-when-empty"
+    )
     assert code == EXIT_OK
 
     monkeypatch.setattr(cli_app, "make_bad", lambda: 42, raising=False)
@@ -116,7 +128,13 @@ def test_python_dash_m_entry_point(out_file: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(
         sys,
         "argv",
-        ["lauren_jobs", "work", "tests.cli_app:AppModule", "--allow-private-backend", "--stop-when-empty"],
+        [
+            "lauren_jobs",
+            "work",
+            "tests.cli_app:AppModule",
+            "--allow-private-backend",
+            "--stop-when-empty",
+        ],
     )
     sys.modules.pop("lauren_jobs.__main__", None)
     with pytest.raises(SystemExit) as info:

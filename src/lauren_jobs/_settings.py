@@ -119,7 +119,11 @@ class Workers:
                 f"Workers: queues= takes a list or dict of names, got the string {self.queues!r}",
                 option="queues",
             )
-        pairs = self.queues.items() if isinstance(self.queues, Mapping) else ((q, 1) for q in self.queues)
+        pairs = (
+            self.queues.items()
+            if isinstance(self.queues, Mapping)
+            else ((q, 1) for q in self.queues)
+        )
         out: list[tuple[str, int]] = []
         for queue, weight in pairs:
             check_queue_name(queue, where="Workers", option="queues")

@@ -20,12 +20,22 @@ htmlcov/
 coverage.xml
 
 # Type checking
+.ty_cache/
 .mypy_cache/
-.dmypy.json
-dmypy.json
+
+# Test tooling
+.benchmarks/
+.hypothesis/
 
 # Ruff
 .ruff_cache/
+
+# Workspace-local uv cache (UV_CACHE_DIR=.cache/uv)
+.cache/
+
+# AgentHICC runtime discovery and file caches are local-only, can contain source snapshots,
+# and must not ship in either the Git commit or the source distribution.
+.agenthicc/cache/
 
 # MkDocs
 site/
@@ -39,8 +49,3 @@ site/
 # OS
 .DS_Store
 Thumbs.db
-
-# uv
-uv.lock          # keep committed — only exclude when intentionally ignored
-# Uncomment to ignore uv.lock (not recommended for libraries):
-# uv.lock

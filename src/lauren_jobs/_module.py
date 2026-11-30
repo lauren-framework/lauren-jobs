@@ -84,7 +84,9 @@ def _settings(
             f"JobsModule: embedded_workers= must be a Workers(...), got {embedded_workers!r}",
         )
     adapter = request_context if request_context is not None else NullRequestContextAdapter()
-    if not (callable(getattr(adapter, "capture", None)) and callable(getattr(adapter, "activate", None))):
+    if not (
+        callable(getattr(adapter, "capture", None)) and callable(getattr(adapter, "activate", None))
+    ):
         raise startup_error(
             JOBS_CONFIG,
             f"JobsModule: request_context= must implement RequestContextAdapter, got {adapter!r}",
@@ -267,7 +269,9 @@ class JobsModule:
         return _assemble(
             registry=JobRegistry(jobs, default_queue=settings.default_queue),
             settings=settings,
-            backend_provider=use_factory(provide=JobBackend, factory=backend_factory, injects=tuple(injects)),
+            backend_provider=use_factory(
+                provide=JobBackend, factory=backend_factory, injects=tuple(injects)
+            ),
             imports=imports,
             commands=commands,
             testing=False,

@@ -24,5 +24,6 @@ nox  # smoke test
 
 ```python
 import lauren_jobs
+
 print(lauren_jobs.__version__)
 ```

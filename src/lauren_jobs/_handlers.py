@@ -144,7 +144,11 @@ def discover_handlers(providers: Iterable[Any]) -> list[HandlerEntry]:
     entries: list[HandlerEntry] = []
     scanned: set[type] = set()
     for provider in providers:
-        if provider.provider_kind not in (None, "class") or provider.is_function_provider or provider.multi:
+        if (
+            provider.provider_kind not in (None, "class")
+            or provider.is_function_provider
+            or provider.multi
+        ):
             continue
         impl = provider.factory if provider.provider_kind == "class" else provider.cls
         if not isinstance(impl, type) or impl in scanned:

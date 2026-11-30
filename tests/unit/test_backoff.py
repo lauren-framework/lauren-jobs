@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+from typing import Any
 
 import pytest
 from lauren.exceptions import DecoratorUsageError
@@ -57,7 +58,7 @@ def test_fixed_backoff() -> None:
         {"jitter": True},
     ],
 )
-def test_exponential_rejects_bad_values(kwargs: dict[str, object]) -> None:
+def test_exponential_rejects_bad_values(kwargs: dict[str, Any]) -> None:
     with pytest.raises(DecoratorUsageError):
         Backoff.exponential(**kwargs)  # type: ignore[arg-type]
 

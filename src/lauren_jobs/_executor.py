@@ -42,7 +42,9 @@ class Outcome(enum.Enum):
 
 def _qualname(exc: BaseException) -> str:
     cls = type(exc)
-    return f"{cls.__module__}.{cls.__qualname__}" if cls.__module__ != "builtins" else cls.__qualname__
+    return (
+        f"{cls.__module__}.{cls.__qualname__}" if cls.__module__ != "builtins" else cls.__qualname__
+    )
 
 
 def _traceback(exc: BaseException) -> str:
@@ -101,7 +103,9 @@ class JobExecutor:
             )
 
         async def beat() -> None:
-            self.apply_heartbeat(await rt.backend.heartbeat([env.id], lease=lease, worker_id=worker_id))
+            self.apply_heartbeat(
+                await rt.backend.heartbeat([env.id], lease=lease, worker_id=worker_id)
+            )
 
         ctx = JobContext(
             job_id=env.id,

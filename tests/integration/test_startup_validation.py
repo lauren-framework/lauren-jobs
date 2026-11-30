@@ -236,7 +236,9 @@ async def test_for_root_async_builds_the_backend_through_di() -> None:
     @module(
         imports=[
             ConfigModule,
-            JobsModule.for_root_async(backend_factory=make, injects=[Cfg], imports=[ConfigModule], jobs=[A]),
+            JobsModule.for_root_async(
+                backend_factory=make, injects=[Cfg], imports=[ConfigModule], jobs=[A]
+            ),
         ],
         providers=[H],
     )
@@ -270,7 +272,9 @@ def test_validate_jobs_returns_the_table() -> None:
     app = LaurenFactory.create(Good)
     table = validate_jobs(app)
     binding = table.get("tests.greet")
-    assert binding is not None and binding.queue == "emails" and binding.wants_ctx and binding.is_async
+    assert (
+        binding is not None and binding.queue == "emails" and binding.wants_ctx and binding.is_async
+    )
     assert "tests.greet" in table and len(table) == 1 and table.queues == ("emails",)
     assert "tests.greet" in repr(table)
 
@@ -324,14 +328,16 @@ async def test_unique_declaration_logs_a_warning_and_is_not_enforced() -> None:
         assert rt.attached
         (record,) = [r for r in rt.backend.peek() if r.id == first.id]  # type: ignore[attr-defined]
         assert record.name == "v.unique"
-        env = [e for e in rt.backend.history if e.id == first.id][0]  # type: ignore[attr-defined]
+        env = next(e for e in rt.backend.history if e.id == first.id)  # type: ignore[attr-defined]
         assert env.unique_key == "k1"
 
 
 async def test_runtime_that_was_never_attached_explains_itself() -> None:
     clock = ManualClock()
 
-    @module(imports=[JobsModule.for_root(jobs=[Greet], clock=clock)], providers=[Handlers, Recorder])
+    @module(
+        imports=[JobsModule.for_root(jobs=[Greet], clock=clock)], providers=[Handlers, Recorder]
+    )
     class Lazy:
         pass
 

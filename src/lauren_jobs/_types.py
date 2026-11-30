@@ -146,9 +146,9 @@ class JobEnvelope:
                 id=str(body["id"]),
                 name=str(body["name"]),
                 queue=str(meta["queue"]),
-                payload=json.dumps(body["payload"], separators=(",", ":"), ensure_ascii=False).encode(
-                    "utf-8"
-                ),
+                payload=json.dumps(
+                    body["payload"], separators=(",", ":"), ensure_ascii=False
+                ).encode("utf-8"),
                 enqueued_at=datetime.fromisoformat(meta["enqueued_at"]),
                 max_attempts=int(meta["max_attempts"]),
                 priority=int(meta.get("priority", 0)),

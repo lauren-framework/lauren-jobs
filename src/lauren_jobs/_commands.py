@@ -37,7 +37,9 @@ class JobsCommands:
         self,
         ctx: CommandContext,
         *,
-        queues: Annotated[str, Opt(help="comma-separated queues to serve (default: every job queue)")] = "",
+        queues: Annotated[
+            str, Opt(help="comma-separated queues to serve (default: every job queue)")
+        ] = "",
         concurrency: Annotated[int, Opt(short="-c", help="jobs to run at once (default: 2)")] = 0,
         drain_timeout: Annotated[
             float, Opt(help="seconds to wait for running jobs on shutdown (default: 30)")
@@ -110,16 +112,20 @@ class JobsCommands:
         for record in records:
             error = record.last_error
             detail = f"{error.code}: {error.message}" if error is not None else "-"
-            ctx.echo(f"{record.id}  {record.name}  queue={record.queue}  attempts={record.attempt}  {detail}")
+            ctx.echo(
+                f"{record.id}  {record.name}  queue={record.queue}  attempts={record.attempt}  {detail}"
+            )
         return 0
 
-    @command("jobs:retry-dead", help="Requeue dead jobs by --id, by --name, or all of them (with --yes).")
+    @command(
+        "jobs:retry-dead", help="Requeue dead jobs by --id, by --name, or all of them (with --yes)."
+    )
     async def retry_dead(
         self,
         ctx: CommandContext,
         *,
         name: Annotated[str, Opt(help="requeue the dead jobs of this name")] = "",
-        id: Annotated[tuple[str, ...], Opt(help="requeue this job id (repeatable)")] = (),  # noqa: A002
+        id: Annotated[tuple[str, ...], Opt(help="requeue this job id (repeatable)")] = (),
     ) -> int:
         if not name and not id and not ctx.confirm("Requeue EVERY dead job?"):
             return 1

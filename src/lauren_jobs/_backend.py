@@ -47,7 +47,9 @@ class JobBackend(Protocol):
         reached ``max_attempts``). No two concurrent callers receive the same job.
         """
 
-    async def heartbeat(self, job_ids: Sequence[str], *, lease: float, worker_id: str) -> HeartbeatResult:
+    async def heartbeat(
+        self, job_ids: Sequence[str], *, lease: float, worker_id: str
+    ) -> HeartbeatResult:
         """Extend the lease of running jobs ``worker_id`` holds."""
 
     async def complete(

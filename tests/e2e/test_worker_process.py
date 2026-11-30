@@ -42,7 +42,9 @@ def _wait_for(path: Path, text: str, timeout: float = 60.0) -> None:
 
 def test_worker_process_runs_every_job_and_exits_when_empty(tmp_path: Path) -> None:
     out = tmp_path / "out.txt"
-    proc = _spawn(out, "--allow-private-backend", "--stop-when-empty", LAUREN_JOBS_TEST_NOTES="a,b,c")
+    proc = _spawn(
+        out, "--allow-private-backend", "--stop-when-empty", LAUREN_JOBS_TEST_NOTES="a,b,c"
+    )
     stdout, stderr = proc.communicate(timeout=120)
     assert proc.returncode == 0, stderr
     assert sorted(out.read_text(encoding="utf-8").split()) == ["note:a:1", "note:b:1", "note:c:1"]

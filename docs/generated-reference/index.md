@@ -5,116 +5,673 @@ Complete API reference for `lauren_jobs`.
 ## Defining jobs
 
 
-<!-- could not import lauren_jobs.job -->
+### `job`
 
-<!-- could not import lauren_jobs.on_job -->
+```python
+def job(*args: 'Any', name: 'str | None' = None, queue: 'str | None' = None, max_attempts: 'int' = 3, backoff: 'Backoff | None' = None, timeout: 'float | timedelta | None' = None, unique: 'Unique | None' = None, priority: 'int' = 0, retry_on: 'type[Exception] | tuple[type[Exception], ...]' = (<class 'Exception'>,), discard_on: 'type[Exception] | tuple[type[Exception], ...]' = (), lease: 'float | timedelta | None' = None) -> 'Callable[[C], C]'
+```
 
-<!-- could not import lauren_jobs.JobMeta -->
+Mark a payload class as a durable job.
 
-<!-- could not import lauren_jobs.OnJobMeta -->
+The payload is plain data (a dataclass, ``TypedDict``, ``msgspec.Struct`` or
+pydantic model); the handler is an ``@on_job`` method on an ``@injectable``::
 
-<!-- could not import lauren_jobs.Unique -->
+    @job(queue="emails", max_attempts=5, backoff=Backoff.exponential(initial=2.0))
+    @dataclass(frozen=True)
+    class SendWelcomeEmail:
+        user_id: int
 
-<!-- could not import lauren_jobs.Backoff -->
+* ``name`` pins the wire name (default ``module.QualName``); pin it so a
+  refactor does not orphan queued jobs.
+* ``queue`` is where the job goes (default: the module's ``default_queue``).
+* ``max_attempts`` counts deliveries, including ones that crashed the worker.
+* ``backoff`` spaces retries (default: exponential from 1 s, capped at 300 s).
+* ``timeout`` bounds one execution in seconds (default: none).
+* ``retry_on`` / ``discard_on``: an exception matching ``discard_on`` kills
+  the job at once; one that is not a ``retry_on`` match is not retried
+  either. The default retries every ``Exception``.
+* ``lease`` overrides the worker lease for long jobs.
+* ``priority``: higher runs first within a queue.
 
-<!-- could not import lauren_jobs.JobContext -->
+Must be called with parentheses. ``unique=`` is validated but not yet
+enforced (see :class:`Unique`).
+
+
+### `on_job`
+
+```python
+def on_job(job_type: 'Any' = None) -> 'Callable[[F], F]'
+```
+
+Mark a method of an ``@injectable`` class as the handler of ``job_type``.
+
+::
+
+    @injectable()
+    class EmailJobs:
+        def __init__(self, mailer: Mailer) -> None: ...
+
+        @on_job(SendWelcomeEmail)
+        async def send_welcome(self, job: SendWelcomeEmail, ctx: JobContext) -> None: ...
+
+The first parameter after ``self`` is annotated with the job type; an
+optional second one is ``ctx: JobContext``; nothing else is allowed. The
+method may be sync (it runs on a worker thread) or async. Exactly one
+handler per job type is allowed; this is checked, with the rest of the
+wiring, at startup. Must be called with the job class.
+
+
+### `JobMeta`
+
+```python
+class JobMeta(name: 'str', queue: 'str | None', max_attempts: 'int', backoff: 'Backoff', timeout: 'float | None', unique: 'Unique | None', priority: 'int', retry_on: 'tuple[type[Exception], ...]', discard_on: 'tuple[type[Exception], ...]', lease: 'float | None') -> None
+```
+
+Everything ``@job(...)`` recorded about a payload class.
+
+
+### `OnJobMeta`
+
+```python
+class OnJobMeta(job_type: 'type') -> None
+```
+
+The job type an ``@on_job`` method handles.
+
+
+### `Unique`
+
+```python
+class Unique(key: 'Callable[[Any], str]', ttl: 'timedelta', on_conflict: "Literal['ignore', 'reject']" = 'ignore') -> None
+```
+
+De-duplication policy for a job type: ``unique=Unique(key=..., ttl=...)``.
+
+``key`` maps a payload to a string; two jobs with the same name and key
+within ``ttl`` are duplicates. ``on_conflict`` is ``"ignore"`` (return the
+existing job) or ``"reject"`` (raise).
+
+The type is accepted and validated in 0.1.0 and the key is recorded on the
+envelope, but enforcement ships with the Redis backend in 0.2.0: until then
+duplicates are **not** suppressed, and startup logs a warning for every job
+that declares ``unique=``.
+
+
+### `Backoff`
+
+```python
+class Backoff(kind: "Literal['exponential', 'fixed']", initial: 'float', factor: 'float', max: 'float', jitter: 'float') -> None
+```
+
+How long to wait before retrying a failed job.
+
+Build one with :meth:`exponential` or :meth:`fixed`::
+
+    Backoff.exponential(initial=2.0, factor=2.0, max=600.0, jitter=0.1)
+    Backoff.fixed(30.0)
+
+:meth:`delay` takes the number of the attempt that just failed (1-based).
+The result is ``initial * factor ** (attempt - 1)`` capped at ``max``,
+then spread by ``jitter`` (a fraction: ``0.1`` is plus or minus 10 %), and
+never exceeds ``max``.
+
+
+### `JobContext`
+
+```python
+class JobContext(*, job_id: 'str', name: 'str', queue: 'str', attempt: 'int', max_attempts: 'int', enqueued_at: 'datetime', request_id: 'str | None' = None, traceparent: 'str | None' = None, heartbeat: 'Callable[[], Awaitable[None]] | None' = None) -> 'None'
+```
+
+The execution handle a handler receives as its optional second parameter::
+
+    @on_job(SendWelcomeEmail)
+    async def send(self, job: SendWelcomeEmail, ctx: JobContext) -> None:
+        if ctx.attempt > 1:
+            ...
+        await ctx.heartbeat()          # a long job keeps its lease alive
+
+* ``job_id``, ``name``, ``queue``: identity of the job.
+* ``attempt`` (1-based) and ``max_attempts``; ``enqueued_at`` (aware UTC).
+* ``request_id`` / ``traceparent``: correlation captured when the job was
+  enqueued (``None`` unless the enqueuer passed them or a request-context
+  adapter filled them in).
+* ``cancelled``: ``True`` once the job was cancelled through
+  ``JobQueue.cancel``, the lease was lost, or the execution timed out.
+  Cancellation is cooperative: check it between steps (a sync handler,
+  which cannot be interrupted, must poll it).
+* ``await heartbeat()``: extend the lease now instead of waiting for the
+  worker's periodic heartbeat (every ``lease / 3``).
+
 
 ## Control flow
 
 
-<!-- could not import lauren_jobs.RetryJob -->
+### `RetryJob`
 
-<!-- could not import lauren_jobs.DiscardJob -->
+```python
+class RetryJob(message: 'str' = '', *, after: 'timedelta | float | None' = None) -> 'None'
+```
 
-<!-- could not import lauren_jobs.JobTimeoutError -->
+Raise from a handler to retry the job, optionally after a fixed delay.
+
+``after`` (a ``timedelta`` or seconds) overrides the job's backoff for this
+retry. The attempt still counts: when ``max_attempts`` is exhausted the job
+goes ``dead`` instead.
+
+
+### `DiscardJob`
+
+```python
+class DiscardJob(reason: 'str' = 'discarded') -> 'None'
+```
+
+Raise from a handler to stop the job for good: it goes ``dead`` without retrying.
+
+
+### `JobTimeoutError`
+
+```python
+class JobTimeoutError(timeout: 'float') -> 'None'
+```
+
+A handler ran longer than the job's ``timeout``; recorded as a failure (retried by default).
+
 
 ## Enqueueing and inspecting
 
 
-<!-- could not import lauren_jobs.JobQueue -->
+### `JobQueue`
 
-<!-- could not import lauren_jobs.JobRef -->
+```python
+class JobQueue(runtime: 'JobsRuntime') -> 'None'
+```
 
-<!-- could not import lauren_jobs.JobRecord -->
+Enqueue, inspect and cancel jobs.
 
-<!-- could not import lauren_jobs.JobState -->
+Inject it wherever you need to defer work::
 
-<!-- could not import lauren_jobs.JobError -->
+    @controller("/users")
+    class UserController:
+        def __init__(self, queue: JobQueue) -> None:
+            self._queue = queue
 
-<!-- could not import lauren_jobs.JobErrorCode -->
+        @post("/")
+        async def create(self, body: Json[CreateUser]) -> UserOut:
+            user = await self._users.create(body)
+            ref = await self._queue.enqueue(
+                SendWelcomeEmail(user.id), delay=timedelta(seconds=30)
+            )
+            return UserOut.of(user, welcome_job_id=ref.id)
 
-<!-- could not import lauren_jobs.JobRegistry -->
+Delivery is **at-least-once**: a job may run more than once (a worker that
+crashed mid-job, a lease that expired), so handlers must be idempotent.
+
+
+### `JobRef`
+
+```python
+class JobRef(id: 'str', name: 'str', queue: 'str', state: 'JobState') -> None
+```
+
+What ``JobQueue.enqueue`` returns: enough to look the job up later.
+
+
+### `JobRecord`
+
+```python
+class JobRecord(id: 'str', name: 'str', queue: 'str', state: 'JobState', attempt: 'int', max_attempts: 'int', priority: 'int', enqueued_at: 'datetime', run_at: 'datetime | None', started_at: 'datetime | None', finished_at: 'datetime | None', last_error: 'JobError | None', worker_id: 'str | None', lease_expires_at: 'datetime | None', cancel_requested: 'bool', payload_json: 'bytes', result: 'bytes | None' = None, request_id: 'str | None' = None, traceparent: 'str | None' = None, payload: 'Any' = None) -> None
+```
+
+A job as a backend (or ``JobQueue.get``) reports it.
+
+``payload`` is the decoded payload object when the job's type is known to
+the caller (``JobQueue.get``, the test helpers) and ``None`` when it is not
+(a backend reading on its own); ``payload_json`` is always the raw JSON.
+
+
+### `JobState`
+
+```python
+class JobState(*values)
+```
+
+Where a job is in its life.
+
+``scheduled -> queued -> running -> succeeded``. A failed attempt that will
+be retried goes back to ``scheduled`` (with ``attempt >= 1`` and a
+``last_error``); an exhausted or discarded job is ``dead``; ``cancelled``
+is reachable from any non-terminal state.
+
+
+### `JobError`
+
+```python
+class JobError(code: 'str', type: 'str', message: 'str', traceback: 'str | None' = None, at: 'datetime | None' = None) -> None
+```
+
+A summary of why an attempt failed (what ``JobRecord.last_error`` holds).
+
+``code`` is one of :class:`JobErrorCode`; ``type`` the exception class path,
+``message`` its text and ``traceback`` a truncated formatted traceback.
+
+
+### `JobErrorCode`
+
+```python
+class JobErrorCode()
+```
+
+Stable ``JobError.code`` values.
+
+
+### `JobRegistry`
+
+```python
+class JobRegistry(job_types: 'Iterable[type]', *, default_queue: 'str' = 'default') -> 'None'
+```
+
+The job types listed in ``JobsModule.for_root(jobs=[...])``, validated once.
+
+Every entry must carry its own ``@job(...)`` (a subclass of a job payload is
+not a job unless it is decorated again) and names must be unique. The
+registry is immutable data, exported by ``JobsModule`` so providers can read
+job metadata; it holds no per-app state.
+
 
 ## Module wiring
 
 
-<!-- could not import lauren_jobs.JobsModule -->
+### `JobsModule`
 
-<!-- could not import lauren_jobs.JobsSettings -->
+```python
+class JobsModule()
+```
 
-<!-- could not import lauren_jobs.Workers -->
+Wires durable background jobs into a Lauren app.
 
-<!-- could not import lauren_jobs.validate_jobs -->
+::
 
-<!-- could not import lauren_jobs.attach_signals -->
+    @module(
+        imports=[
+            JobsModule.for_root(
+                backend=MemoryJobBackend(),
+                jobs=[SendWelcomeEmail],
+                embedded_workers=Workers(queues=["emails"], concurrency=4),
+            ),
+        ],
+        providers=[EmailJobs],
+    )
+    class AppModule: ...
+
+The module exports :class:`~lauren_jobs.JobQueue`, :class:`~lauren_jobs.JobRegistry`
+and the ``JobBackend``. Import it **once** per app.
+
+
+### `JobsSettings`
+
+```python
+class JobsSettings(default_queue: 'str', lease: 'float', poll_interval: 'float', clock: 'Clock', request_context: 'RequestContextAdapter', embedded_workers: 'Workers | None' = None) -> None
+```
+
+The resolved options of one ``JobsModule`` (an injectable value; read-only).
+
+
+### `Workers`
+
+```python
+class Workers(queues: 'Sequence[str] | Mapping[str, int] | None' = None, concurrency: 'int' = 2, lease: 'float | None' = None, poll_interval: 'float' = 1.0, drain_timeout: 'float' = 30.0, stop_when_empty: 'bool' = False, thread_limit: 'int | None' = None) -> None
+```
+
+How a worker pool polls and runs jobs.
+
+Used for embedded workers (``JobsModule.for_root(embedded_workers=Workers(...))``)
+and as the defaults of ``python -m lauren_jobs work`` / ``jobs:work``.
+
+* ``queues``: names to serve, or ``{"emails": 3, "default": 1}`` to weight
+  the polling order (a heavier queue is tried first more often). ``None``
+  serves every queue the registered jobs use.
+* ``concurrency``: how many jobs run at once in this process.
+* ``lease``: seconds a fetched job stays leased without a heartbeat
+  (``None``: the module's ``lease``, 60 s). Workers heartbeat every ``lease / 3``.
+* ``poll_interval``: idle sleep between polls; an enqueue in the same
+  process wakes the worker immediately.
+* ``drain_timeout``: on shutdown, how long (wall-clock) to wait for running
+  jobs before handing their leases back.
+* ``stop_when_empty``: exit once nothing is runnable (batch / CI use).
+* ``thread_limit``: cap on threads running *sync* handlers (``None``: anyio's default).
+
+
+### `validate_jobs`
+
+```python
+def validate_jobs(app: 'LaurenApp') -> 'JobTable'
+```
+
+Validate every job <-> handler binding of a built app without starting it.
+
+``LaurenFactory.create`` returns before any provider is constructed, so the
+checks that need the provider graph (handlers, signatures, payload
+decoders) run at ``app.startup()``. Call this right after ``create`` to get
+the same ``StartupError`` immediately, for example in a CI smoke test or a
+worker entry point. Returns the compiled :class:`JobTable`.
+
+
+### `attach_signals`
+
+```python
+def attach_signals(bus: 'SignalBus') -> 'None'
+```
+
+Register the listener that attaches ``JobsRuntime`` to its app on ``bus``.
+
+``import lauren_jobs`` already registers it on lauren's process-wide default
+bus, which every app built *without* an explicit bus copies. An app created
+with ``LaurenFactory.create(signals=my_bus)`` does not, so call
+``attach_signals(my_bus)`` once before building it. Idempotent.
+
 
 ## Runtime and workers
 
 
-<!-- could not import lauren_jobs.JobsRuntime -->
+### `JobsRuntime`
 
-<!-- could not import lauren_jobs.JobTable -->
+```python
+class JobsRuntime(settings: 'JobsSettings', registry: 'JobRegistry', backend: 'JobBackend') -> 'None'
+```
 
-<!-- could not import lauren_jobs.JobBinding -->
+The runtime of one app's jobs: owns the backend, the compiled handler table and the worker plumbing.
 
-<!-- could not import lauren_jobs.WorkerOptions -->
+Application code rarely touches it; use :class:`~lauren_jobs.JobQueue` to
+enqueue. It is exported for tooling (commands, test helpers).
 
-<!-- could not import lauren_jobs.WorkerSupervisor -->
 
-<!-- could not import lauren_jobs.WorkerReport -->
+### `JobTable`
+
+```python
+class JobTable(bindings: 'Iterable[JobBinding]') -> 'None'
+```
+
+``name -> JobBinding``: the only structure the worker looks at per job.
+
+
+### `JobBinding`
+
+```python
+class JobBinding(name: 'str', job_type: 'type', meta: 'JobMeta', queue: 'str', token: 'Any', method_name: 'str', wants_ctx: 'bool', is_async: 'bool', decode: 'Callable[[bytes], Any]', handler_label: 'str') -> None
+```
+
+Everything the worker needs to run one job type, compiled at startup.
+
+
+### `WorkerOptions`
+
+```python
+class WorkerOptions(queues: 'tuple[tuple[str, int], ...]', concurrency: 'int', lease: 'float', poll_interval: 'float', drain_timeout: 'float', stop_when_empty: 'bool' = False, thread_limit: 'int | None' = None) -> None
+```
+
+Resolved worker settings (see :class:`~lauren_jobs.Workers` for the meaning of each).
+
+
+### `WorkerSupervisor`
+
+```python
+class WorkerSupervisor(runtime: 'WorkerHost', options: 'WorkerOptions', *, worker_id: 'str | None' = None, rng: 'random.Random | None' = None) -> 'None'
+```
+
+Runs jobs from a backend with ``concurrency`` slots until :meth:`request_stop`.
+
+One supervisor is one *worker*: it has a ``worker_id`` (the lease owner),
+polls with a weighted queue order, keeps its running jobs' leases alive
+every ``lease / 3`` and, when asked to stop, stops fetching, waits up to
+``drain_timeout`` (wall-clock) for running jobs and hands the remaining
+leases back so another worker picks them up at once.
+
+
+### `WorkerReport`
+
+```python
+class WorkerReport(processed: 'int' = 0, released: 'int' = 0) -> None
+```
+
+What a worker did before it stopped.
+
 
 ## Backends
 
 
-<!-- could not import lauren_jobs.JobBackend -->
+### `JobBackend`
 
-<!-- could not import lauren_jobs.JobEnvelope -->
+```python
+class JobBackend(*args, **kwargs)
+```
 
-<!-- could not import lauren_jobs.HeartbeatResult -->
+Durable (or not) storage for jobs, with leases.
 
-<!-- could not import lauren_jobs.MemoryJobBackend -->
+A backend owns the state machine of :class:`~lauren_jobs.JobState`. The
+guarantee it must give is **at-least-once**: a job leased by a worker that
+then crashes (no heartbeat) is delivered again after the lease expires.
+Every call that reports on a leased job (``heartbeat``, ``complete``,
+``fail``, ``release``) is *fenced* by ``worker_id`` (and ``attempt``): a
+worker whose lease was lost is told so and changes nothing.
 
-<!-- could not import lauren_jobs.InlineJobBackend -->
+Run :func:`lauren_jobs.testing.run_backend_contract` against a new backend
+to prove it behaves.
+
+Class attributes describe capabilities: ``name`` (for logs), ``shared``
+(other processes see the same jobs: a worker process needs this) and
+``supports_workers`` (``fetch`` may be called by long-running workers; the
+inline test backend says ``False``).
+
+
+### `JobEnvelope`
+
+```python
+class JobEnvelope(id: 'str', name: 'str', queue: 'str', payload: 'bytes', enqueued_at: 'datetime', max_attempts: 'int' = 1, priority: 'int' = 0, run_at: 'datetime | None' = None, attempt: 'int' = 0, unique_key: 'str | None' = None, request_id: 'str | None' = None, traceparent: 'str | None' = None, lease: 'float | None' = None, v: 'int' = 1) -> None
+```
+
+The unit a backend stores and hands to workers.
+
+``payload`` is the compact JSON of the payload object. ``attempt`` is 0 until
+a worker leases the job, then the number of this delivery (1-based).
+``max_attempts`` lives here so a backend can dead-letter a job whose lease
+keeps expiring without knowing the registry. ``run_at`` (aware UTC) is when
+the job becomes runnable; ``None`` means now.
+
+
+### `HeartbeatResult`
+
+```python
+class HeartbeatResult(cancel_requested: 'frozenset[str]' = frozenset(), lost: 'frozenset[str]' = frozenset()) -> None
+```
+
+What a backend reports back from a lease heartbeat.
+
+``cancel_requested``: ids whose cancellation was requested (cooperative
+cancel of a running job). ``lost``: ids this worker no longer holds (the
+lease expired and the job went elsewhere, or it already finished).
+
+
+### `MemoryJobBackend`
+
+```python
+class MemoryJobBackend(*, clock: 'Clock | None' = None, max_finished: 'int' = 10000) -> 'None'
+```
+
+A thread-safe in-memory :class:`~lauren_jobs.JobBackend`.
+
+Good for development, tests and single-process apps (pair it with embedded
+workers). It is **not durable** and **not shared**: a restart loses every
+job, and a separate worker process sees an empty queue, so
+``python -m lauren_jobs work`` refuses to run against it.
+
+Every call is atomic, so many fetchers never lease the same job. Time comes
+from ``clock`` (a :class:`~lauren.scheduling.Clock`; pass a ``ManualClock``
+in tests). Finished (succeeded / cancelled) jobs stay readable through
+``get`` until ``max_finished`` newer ones push them out; dead jobs stay
+until requeued.
+
+
+### `InlineJobBackend`
+
+```python
+class InlineJobBackend(*, mode: "Literal['collect', 'immediate']" = 'collect', clock: 'Clock | None' = None, max_finished: 'int' = 10000) -> 'None'
+```
+
+A :class:`MemoryJobBackend` whose jobs run inside the process that enqueues them.
+
+``mode="collect"`` (the default; what ``JobsModule.for_testing`` uses) keeps
+jobs queued until a test calls ``await jobs.drain()``. ``mode="immediate"``
+executes every runnable job as soon as :meth:`JobQueue.enqueue
+<lauren_jobs.JobQueue.enqueue>` stores it, so ``await queue.enqueue(...)``
+returns after the handler ran. A job with a ``delay`` / ``run_at`` still
+waits for its time (the clock decides). A handler's failure is recorded on
+the job (retry or dead) and logged; it is never raised into ``enqueue``.
+
+It does not support long-running workers (``supports_workers`` is ``False``),
+and every envelope ever pushed is kept in :attr:`history` for assertions.
+
 
 ## Signals
 
 
-<!-- could not import lauren_jobs.JobEvent -->
+### `JobEvent`
 
-<!-- could not import lauren_jobs.JobEnqueued -->
+```python
+class JobEvent(timestamp: 'float' = <factory>, job_id: 'str' = '', name: 'str' = '', queue: 'str' = '', request_id: 'str | None' = None, traceparent: 'str | None' = None) -> None
+```
 
-<!-- could not import lauren_jobs.JobStarted -->
+Fields every job signal carries.
 
-<!-- could not import lauren_jobs.JobSucceeded -->
 
-<!-- could not import lauren_jobs.JobFailed -->
+### `JobEnqueued`
 
-<!-- could not import lauren_jobs.JobDead -->
+```python
+class JobEnqueued(timestamp: 'float' = <factory>, job_id: 'str' = '', name: 'str' = '', queue: 'str' = '', request_id: 'str | None' = None, traceparent: 'str | None' = None, run_at: 'datetime | None' = None) -> None
+```
 
-<!-- could not import lauren_jobs.JobCancelled -->
+A job was stored. ``run_at`` is set for a delayed job.
+
+
+### `JobStarted`
+
+```python
+class JobStarted(timestamp: 'float' = <factory>, job_id: 'str' = '', name: 'str' = '', queue: 'str' = '', request_id: 'str | None' = None, traceparent: 'str | None' = None, attempt: 'int' = 1, max_attempts: 'int' = 1) -> None
+```
+
+A worker began executing an attempt.
+
+
+### `JobSucceeded`
+
+```python
+class JobSucceeded(timestamp: 'float' = <factory>, job_id: 'str' = '', name: 'str' = '', queue: 'str' = '', request_id: 'str | None' = None, traceparent: 'str | None' = None, attempt: 'int' = 1, duration_s: 'float' = 0.0) -> None
+```
+
+The handler returned; ``duration_s`` is the handler's wall time on the job clock.
+
+
+### `JobFailed`
+
+```python
+class JobFailed(timestamp: 'float' = <factory>, job_id: 'str' = '', name: 'str' = '', queue: 'str' = '', request_id: 'str | None' = None, traceparent: 'str | None' = None, attempt: 'int' = 1, max_attempts: 'int' = 1, will_retry: 'bool' = False, retry_at: 'datetime | None' = None, error: 'JobError | None' = None, duration_s: 'float' = 0.0) -> None
+```
+
+An attempt failed. ``will_retry`` says whether another attempt follows, at ``retry_at``.
+
+
+### `JobDead`
+
+```python
+class JobDead(timestamp: 'float' = <factory>, job_id: 'str' = '', name: 'str' = '', queue: 'str' = '', request_id: 'str | None' = None, traceparent: 'str | None' = None, attempt: 'int' = 1, reason: 'str' = '', error: 'JobError | None' = None) -> None
+```
+
+The job will not run again.
+
+``reason`` is ``exhausted``, ``discarded``, ``not_retryable``, ``payload_invalid`` or ``unknown_job``.
+
+
+### `JobCancelled`
+
+```python
+class JobCancelled(timestamp: 'float' = <factory>, job_id: 'str' = '', name: 'str' = '', queue: 'str' = '', request_id: 'str | None' = None, traceparent: 'str | None' = None, attempt: 'int' = 0) -> None
+```
+
+The job was cancelled before it finished.
+
 
 ## Request-context seam
 
 
-<!-- could not import lauren_jobs.RequestContextAdapter -->
+### `RequestContextAdapter`
 
-<!-- could not import lauren_jobs.RequestMeta -->
+```python
+class RequestContextAdapter(*args, **kwargs)
+```
 
-<!-- could not import lauren_jobs.NullRequestContextAdapter -->
+Reads correlation data at enqueue time and re-establishes it around a job run.
+
+
+### `RequestMeta`
+
+```python
+class RequestMeta(request_id: 'str | None' = None, traceparent: 'str | None' = None) -> None
+```
+
+The correlation data a job carries from the request that enqueued it.
+
+
+### `NullRequestContextAdapter`
+
+```python
+class NullRequestContextAdapter()
+```
+
+The default adapter: captures nothing, activates nothing.
+
 
 ## Test helpers (`lauren_jobs.testing`)
 
 
-<!-- could not import lauren_jobs.testing.JobsTester -->
+#### `JobsTester`
 
-<!-- could not import lauren_jobs.testing.run_backend_contract -->
+```python
+class JobsTester(runtime: 'JobsRuntime', queue: 'JobQueue') -> 'None'
+```
+
+Drive and inspect jobs in tests (registered by ``JobsModule.for_testing``).
+
+* ``enqueued``: every job enqueued so far, in order, with decoded payloads.
+* ``dead`` / ``succeeded`` / ``pending``: current records by state.
+* ``await drain()``: run every runnable job with its real handler, one at a
+  time, in queue order; jobs due later (delays, retry backoff) stay put.
+* ``await run_scheduled(now=...)``: move the fake clock to ``now`` (or just
+  promote what is due) and drain.
+* ``await fast_forward()``: keep advancing the fake clock to the next due
+  job and draining until nothing is left (retries with backoff in one call).
+* ``clock``: the :class:`~lauren.scheduling.ManualClock`.
+
+
+#### `run_backend_contract`
+
+```python
+def run_backend_contract(make_backend: 'MakeBackend', *, now: 'Now', advance: 'Advance | None' = None, lease: 'float' = 30.0, checks: 'Iterable[str] | None' = None) -> 'None'
+```
+
+Run the shared :class:`~lauren_jobs.JobBackend` contract against ``make_backend``.
+
+``make_backend`` returns a fresh, empty backend on every call. ``now`` is the
+backend's own clock reading (aware UTC). ``advance(seconds)`` moves that clock
+forward (it may be async; a real-time backend passes ``asyncio.sleep`` together
+with a small ``lease``); without it the checks that need time to pass are skipped.
+``checks`` selects checks by name (default: all of :data:`BACKEND_CONTRACT_CHECKS`).
+Raises ``AssertionError`` naming the broken rule::
+
+    @pytest.mark.parametrize("check", BACKEND_CONTRACT_CHECKS)
+    async def test_memory_contract(check):
+        clock = ManualClock()
+        await run_backend_contract(
+            lambda: MemoryJobBackend(clock=clock),
+            now=clock.now,
+            advance=clock.advance,
+            checks=[check],
+        )

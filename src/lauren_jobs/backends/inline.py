@@ -38,7 +38,9 @@ class InlineJobBackend(MemoryJobBackend):
         max_finished: int = 10_000,
     ) -> None:
         if mode not in ("collect", "immediate"):
-            raise ValueError(f"InlineJobBackend(mode=) must be 'collect' or 'immediate', got {mode!r}")
+            raise ValueError(
+                f"InlineJobBackend(mode=) must be 'collect' or 'immediate', got {mode!r}"
+            )
         super().__init__(clock=clock, max_finished=max_finished)
         self.mode: Literal["collect", "immediate"] = mode
         self._history: list[JobEnvelope] = []

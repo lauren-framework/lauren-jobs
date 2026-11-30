@@ -16,7 +16,9 @@ def _usage(message: str, **detail: object) -> DecoratorUsageError:
 
 def _positive(option: str, value: object) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise _usage(f"Backoff: {option}= must be a number of seconds, got {value!r}", option=option)
+        raise _usage(
+            f"Backoff: {option}= must be a number of seconds, got {value!r}", option=option
+        )
     if value <= 0:
         raise _usage(f"Backoff: {option}= must be greater than 0, got {value!r}", option=option)
     return float(value)
@@ -48,7 +50,7 @@ class Backoff:
         cls,
         initial: float = 1.0,
         factor: float = 2.0,
-        max: float = 300.0,  # noqa: A002 - the public keyword is part of the documented API
+        max: float = 300.0,
         jitter: float = 0.1,
     ) -> Backoff:
         """Grow the delay by ``factor`` each attempt, from ``initial`` up to ``max`` seconds."""
@@ -83,7 +85,9 @@ class Backoff:
 
 def _jitter(value: object) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise _usage(f"Backoff: jitter= must be a number between 0 and 1, got {value!r}", option="jitter")
+        raise _usage(
+            f"Backoff: jitter= must be a number between 0 and 1, got {value!r}", option="jitter"
+        )
     if not 0.0 <= value <= 1.0:
         raise _usage(f"Backoff: jitter= must be between 0 and 1, got {value!r}", option="jitter")
     return float(value)

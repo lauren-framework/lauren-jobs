@@ -43,7 +43,9 @@ class JobQueue:
             @post("/")
             async def create(self, body: Json[CreateUser]) -> UserOut:
                 user = await self._users.create(body)
-                ref = await self._queue.enqueue(SendWelcomeEmail(user.id), delay=timedelta(seconds=30))
+                ref = await self._queue.enqueue(
+                    SendWelcomeEmail(user.id), delay=timedelta(seconds=30)
+                )
                 return UserOut.of(user, welcome_job_id=ref.id)
 
     Delivery is **at-least-once**: a job may run more than once (a worker that
@@ -150,7 +152,11 @@ class JobQueue:
         await rt.backend.push(envelopes)
         refs: list[JobRef] = []
         for env in envelopes:
-            state = JobState.SCHEDULED if env.run_at is not None and env.run_at > now else JobState.QUEUED
+            state = (
+                JobState.SCHEDULED
+                if env.run_at is not None and env.run_at > now
+                else JobState.QUEUED
+            )
             refs.append(JobRef(id=env.id, name=env.name, queue=env.queue, state=state))
             await rt.emit(
                 JobEnqueued(
@@ -193,7 +199,9 @@ class JobQueue:
             try:
                 decoded = binding.decode(record.payload_json)
             except Exception:
-                decoded = None  # an undecodable payload is visible through payload_json and last_error
+                decoded = (
+                    None  # an undecodable payload is visible through payload_json and last_error
+                )
         return dataclasses.replace(record, payload=decoded)
 
     async def cancel(self, job_id: str) -> bool:

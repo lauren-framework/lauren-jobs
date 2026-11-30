@@ -9,7 +9,9 @@ from lauren_jobs import JobsModule
 from lauren_jobs.testing import JobsTester
 
 
-@module(imports=[JobsModule.for_testing(jobs=[SendWelcomeEmail])], providers=[EmailJobs, FakeMailer])
+@module(
+    imports=[JobsModule.for_testing(jobs=[SendWelcomeEmail])], providers=[EmailJobs, FakeMailer]
+)
 class TestAppModule: ...
 
 

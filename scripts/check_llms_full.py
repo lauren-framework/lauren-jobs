@@ -50,7 +50,10 @@ def main(argv: list[str]) -> int:
     ]
     llms_path = next((p for p in candidates if p.exists()), None)
     if llms_path is None:
-        print("ERROR: llms-full.txt not found (checked src/lauren_jobs/ and repo root)", file=sys.stderr)
+        print(
+            "ERROR: llms-full.txt not found (checked src/lauren_jobs/ and repo root)",
+            file=sys.stderr,
+        )
         return 2
 
     text = llms_path.read_text(encoding="utf-8")

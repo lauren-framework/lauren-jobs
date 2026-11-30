@@ -49,7 +49,9 @@ _DRAIN_LIMIT = 10_000
 def bundle_of(app: LaurenApp) -> JobsBundle:
     """The :class:`JobsBundle` of the one ``JobsModule`` ``app`` imports (``StartupError`` otherwise)."""
     found = [
-        module.__dict__[BUNDLE_ATTR] for module in app.module_graph.modules if BUNDLE_ATTR in module.__dict__
+        module.__dict__[BUNDLE_ATTR]
+        for module in app.module_graph.modules
+        if BUNDLE_ATTR in module.__dict__
     ]
     if not found:
         raise startup_error(
@@ -78,7 +80,9 @@ def validate_jobs(app: LaurenApp) -> JobTable:
     worker entry point. Returns the compiled :class:`JobTable`.
     """
     bundle = bundle_of(app)
-    return compile_table(app.container.all_providers(), bundle.registry, type_compiler=app.type_compiler)
+    return compile_table(
+        app.container.all_providers(), bundle.registry, type_compiler=app.type_compiler
+    )
 
 
 @injectable(scope=Scope.SINGLETON)
@@ -260,7 +264,9 @@ class JobsRuntime:
         workers = dataclasses.replace(base, **{k: v for k, v in overrides.items() if v is not None})
         return WorkerOptions.resolve(workers, self._settings, self.default_queues())
 
-    def new_supervisor(self, options: WorkerOptions, *, worker_id: str | None = None) -> WorkerSupervisor:
+    def new_supervisor(
+        self, options: WorkerOptions, *, worker_id: str | None = None
+    ) -> WorkerSupervisor:
         """A worker for ``options`` (call ``await supervisor.run()``; ``request_stop()`` ends it)."""
         return WorkerSupervisor(self, options, worker_id=worker_id)
 
@@ -309,7 +315,9 @@ class JobsRuntime:
                 )
                 if not leased:
                     return ran
-                await self.executor.execute(leased[0], worker_id=worker_id, lease=self._settings.lease)
+                await self.executor.execute(
+                    leased[0], worker_id=worker_id, lease=self._settings.lease
+                )
                 ran += 1
             raise RuntimeError(
                 f"drain() ran {max_jobs} jobs and more are still runnable: a job keeps re-enqueueing itself?"

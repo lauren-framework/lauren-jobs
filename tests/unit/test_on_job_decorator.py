@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any, cast
 
 import pytest
 from lauren.exceptions import DecoratorUsageError
@@ -17,7 +18,7 @@ def test_attaches_metadata_and_returns_the_same_function() -> None:
     async def handler(self, payload: P) -> None: ...  # type: ignore[no-untyped-def]
 
     assert on_job(P)(handler) is handler
-    assert handler.__lauren_on_job__ == OnJobMeta(P)  # type: ignore[attr-defined]
+    assert cast(Any, handler).__lauren_on_job__ == OnJobMeta(P)
 
 
 def test_bare_usage_is_rejected() -> None:

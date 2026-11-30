@@ -81,11 +81,18 @@ class JobMeta:
 
 
 def _usage(option: str, message: str, **detail: Any) -> DecoratorUsageError:
-    return DecoratorUsageError(f"@job: {message}", detail={"decorator": "job", "option": option, **detail})
+    return DecoratorUsageError(
+        f"@job: {message}", detail={"decorator": "job", "option": option, **detail}
+    )
 
 
 def _check_name(value: Any, what: str) -> str:
-    if not isinstance(value, str) or not value or value != value.strip() or len(value) > _NAME_LIMIT:
+    if (
+        not isinstance(value, str)
+        or not value
+        or value != value.strip()
+        or len(value) > _NAME_LIMIT
+    ):
         raise _usage(
             what,
             f"{what}= must be a non-empty string without surrounding whitespace "
@@ -171,7 +178,7 @@ def job(
         )
     if unique is not None and not isinstance(unique, Unique):
         raise _usage("unique", f"unique= must be a Unique(...), got {unique!r}")
-    meta_template = {
+    meta_template: dict[str, Any] = {
         "queue": chosen_queue,
         "max_attempts": max_attempts,
         "backoff": backoff or _DEFAULT_BACKOFF,
@@ -187,7 +194,7 @@ def job(
         if not isinstance(cls, type):
             raise _usage("target", f"decorates a payload class, got {cls!r}", target=repr(cls))
         resolved = chosen_name or f"{cls.__module__}.{cls.__qualname__.rsplit('<locals>.', 1)[-1]}"
-        setattr(cls, JOB_META, JobMeta(name=resolved, **meta_template))  # type: ignore[arg-type]
+        setattr(cls, JOB_META, JobMeta(name=resolved, **meta_template))
         return cls
 
     return decorator
