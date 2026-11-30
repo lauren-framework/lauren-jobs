@@ -85,22 +85,124 @@ directory (`~/.claude/skills/`, `~/.cursor/skills/`, etc.).
 pip install lauren-jobs
 ```
 
+Requires Python 3.11+ and `lauren>=1.13.0`. No other runtime dependency except `anyio`.
+
+## What it is
+
+`lauren-jobs` moves work that must survive a restart, be retried or run later out of the
+request path: typed payloads, handlers that are ordinary `@injectable` methods with constructor
+DI, retries with backoff, timeouts, a dead-letter state, leases, graceful drain, and a backend
+protocol. The same `AppModule` serves HTTP and runs workers.
+
+> **Delivery is at-least-once.** A job may run more than once (a worker crashed mid-job, a lease
+> expired). Make handlers idempotent. See the checklist in the
+> [defining jobs guide](docs/guides/defining-jobs.md#idempotency-checklist).
+
+Version 0.1.0 ships `MemoryJobBackend` and `InlineJobBackend`, embedded workers, the
+`python -m lauren_jobs work` worker process, the `jobs:*` commands, lifecycle signals, and the
+`JobsModule.for_testing()` helpers. Redis, Postgres, recurring schedules, uniqueness enforcement,
+results and an admin module are planned for later releases (see [Roadmap](#roadmap)).
+
 ## Quick start
 
+<!-- quickstart -->
 ```python
-from lauren import LaurenFactory, module
-from lauren_jobs import JobsModule
+import asyncio
+from dataclasses import dataclass
 
-@module(imports=[JobsModule.for_root()])
-class AppModule:
-    pass
+from lauren import LaurenFactory, injectable, module
+from lauren_jobs import (
+    JobContext,
+    JobQueue,
+    JobSucceeded,
+    JobsModule,
+    MemoryJobBackend,
+    Workers,
+    job,
+    on_job,
+)
 
-app = LaurenFactory.create(AppModule)
+
+@job(queue="emails", max_attempts=3)
+@dataclass(frozen=True)
+class SendWelcomeEmail:
+    user_id: int
+
+
+@injectable()
+class Mailbox:
+    """Stands in for a real mailer: records what would have been sent."""
+
+    def __init__(self) -> None:
+        self.sent: list[int] = []
+        self.done = asyncio.Event()
+
+
+@injectable()
+class EmailJobs:
+    def __init__(self, mailbox: Mailbox) -> None:
+        self._mailbox = mailbox
+
+    @on_job(SendWelcomeEmail)
+    async def send_welcome(self, job: SendWelcomeEmail, ctx: JobContext) -> None:
+        self._mailbox.sent.append(job.user_id)
+
+
+@module(
+    imports=[
+        JobsModule.for_root(
+            backend=MemoryJobBackend(),
+            jobs=[SendWelcomeEmail],
+            embedded_workers=Workers(queues=["emails"], concurrency=2),
+        )
+    ],
+    providers=[Mailbox, EmailJobs],
+)
+class AppModule: ...
+
+
+async def main() -> None:
+    app = LaurenFactory.create(AppModule)
+    await app.startup()  # validates every job <-> handler binding and starts the workers
+    try:
+        queue = await app.container.resolve(JobQueue)
+        mailbox = await app.container.resolve(Mailbox)
+
+        async def on_succeeded(event: JobSucceeded) -> None:
+            mailbox.done.set()
+
+        app.signals.on(JobSucceeded)(on_succeeded)
+        ref = await queue.enqueue(SendWelcomeEmail(user_id=42))
+        await asyncio.wait_for(mailbox.done.wait(), timeout=30)
+        record = await queue.get(ref.id)
+        assert mailbox.sent == [42]
+        assert record is not None and record.state == "succeeded"
+        print("welcome email job", record.state)
+    finally:
+        await app.shutdown()
+
+
+asyncio.run(main())
 ```
+
+`app.startup()` validates every job to handler binding (a missing or ambiguous handler, a bad
+signature or an undecodable payload type raises `StartupError` there, never at the first
+enqueue) and starts the embedded workers.
+
+## Roadmap
+
+| Release | Content |
+|---|---|
+| 0.1.0 (this) | `@job` / `@on_job`, `JobQueue`, envelopes, retries and backoff, timeouts, dead state, memory and inline backends, workers with leases and drain, embedded workers, signals, `jobs:*` commands, `for_testing()`, backend contract suite |
+| 0.2.0 | `RedisJobBackend`, enforced uniqueness, recurring `Schedule` with a leader lock, `keep_results` and `wait()`, `JobsAdminModule` |
+| 0.3.0 | `PostgresJobBackend`, payload versioning upgrades, per-job-type concurrency limits, OpenTelemetry integration |
 
 ## Documentation
 
-Full docs at <https://github.com/lauren-framework/lauren-jobs>.
+Guides live under [`docs/`](docs/index.md): [getting started](docs/getting-started/index.md),
+[defining jobs](docs/guides/defining-jobs.md), [workers](docs/guides/workers.md),
+[scheduling](docs/guides/scheduling.md), [backends](docs/guides/backends.md),
+[testing](docs/guides/testing.md) and the [API reference](docs/reference/index.md).
 
 ## License
 

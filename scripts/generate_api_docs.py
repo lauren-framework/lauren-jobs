@@ -26,17 +26,40 @@ from pathlib import Path
 PACKAGE = "lauren_jobs"
 OUTPUT_DIR = Path(__file__).resolve().parent.parent / "docs" / "generated-reference"
 
-# Map output filename → list of "module.SymbolName" strings (or heading strings)
-# Add entries here as your public API grows.
-PAGES: dict[str, list[str | tuple[str, str]]] = {
-    "index.md": [
-        ("# lauren-jobs API Reference\n\nComplete API reference for `lauren_jobs`.", ""),
-        # TODO: add symbol paths here, e.g.:
-        # "lauren_jobs.JobsModule",
-        # "lauren_jobs.JobsService",
-        # "lauren_jobs.JobsConfig",
-    ],
-}
+# Map output filename -> list of "module.SymbolName" strings (or heading tuples).
+_SECTIONS: list[tuple[str, list[str]]] = [
+    ("Defining jobs", ["job", "on_job", "JobMeta", "OnJobMeta", "Unique", "Backoff", "JobContext"]),
+    ("Control flow", ["RetryJob", "DiscardJob", "JobTimeoutError"]),
+    (
+        "Enqueueing and inspecting",
+        ["JobQueue", "JobRef", "JobRecord", "JobState", "JobError", "JobErrorCode", "JobRegistry"],
+    ),
+    (
+        "Module wiring",
+        ["JobsModule", "JobsSettings", "Workers", "validate_jobs", "attach_signals"],
+    ),
+    (
+        "Runtime and workers",
+        ["JobsRuntime", "JobTable", "JobBinding", "WorkerOptions", "WorkerSupervisor", "WorkerReport"],
+    ),
+    ("Backends", ["JobBackend", "JobEnvelope", "HeartbeatResult", "MemoryJobBackend", "InlineJobBackend"]),
+    (
+        "Signals",
+        ["JobEvent", "JobEnqueued", "JobStarted", "JobSucceeded", "JobFailed", "JobDead", "JobCancelled"],
+    ),
+    ("Request-context seam", ["RequestContextAdapter", "RequestMeta", "NullRequestContextAdapter"]),
+]
+
+_PAGE: list[str | tuple[str, str]] = [
+    ("# lauren-jobs API Reference\n\nComplete API reference for `lauren_jobs`.", ""),
+]
+for _title, _names in _SECTIONS:
+    _PAGE.append((f"## {_title}\n", ""))
+    _PAGE.extend(f"{PACKAGE}.{_name}" for _name in _names)
+_PAGE.append(("## Test helpers (`lauren_jobs.testing`)\n", ""))
+_PAGE.extend(f"{PACKAGE}.testing.{_name}" for _name in ("JobsTester", "run_backend_contract"))
+
+PAGES: dict[str, list[str | tuple[str, str]]] = {"index.md": _PAGE}
 
 
 # ---------------------------------------------------------------------------
@@ -48,7 +71,7 @@ def _format_symbol(dotted: str) -> str:
     """Return Markdown documentation for a dotted symbol path."""
     parts = dotted.rsplit(".", 1)
     if len(parts) == 1:
-        return f"<!-- TODO: {dotted} -->\n"
+        return f"<!-- unresolvable symbol path: {dotted} -->\n"
 
     mod_path, name = parts
     try:
@@ -60,7 +83,7 @@ def _format_symbol(dotted: str) -> str:
     lines: list[str] = []
 
     # Heading
-    prefix = "###" if "." in mod_path else "##"
+    prefix = "####" if "." in mod_path else "###"
     lines.append(f"{prefix} `{name}`\n")
 
     # Signature

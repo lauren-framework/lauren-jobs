@@ -1,5 +1,5 @@
 site_name: "lauren-jobs"
-site_description: "TODO: short description"
+site_description: "Durable background jobs for the Lauren framework: typed payloads, DI-aware handlers, retries, leases and pluggable backends"
 site_url: "https://lauren-jobs.lauren-py.dev"
 repo_url: "https://github.com/lauren-framework/lauren-jobs"
 repo_name: "lauren-framework/lauren-jobs"
@@ -76,7 +76,6 @@ markdown_extensions:
       permalink: true
 
 # ── Navigation ───────────────────────────────────────────────────────────────
-# Adjust the nav tree to match the actual pages you write.
 # Every .md listed here must exist under docs/.
 nav:
   - Home: index.md
@@ -86,7 +85,11 @@ nav:
     - Quick Start: getting-started/quick-start.md
   - Guides:
     - guides/index.md
-    - "TODO: guide title": guides/quickstart.md
+    - Defining jobs: guides/defining-jobs.md
+    - Workers: guides/workers.md
+    - Scheduling: guides/scheduling.md
+    - Backends: guides/backends.md
+    - Testing: guides/testing.md
   - API Reference:
     - reference/index.md
   - Generated Reference:

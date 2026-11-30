@@ -6,13 +6,9 @@
 pip install lauren-jobs
 ```
 
-## With optional extras
+## Optional extras
 
-```bash
-# If the package defines optional extras, list them here:
-# pip install "lauren-jobs[redis]"
-# pip install "lauren-jobs[all]"
-```
+None in 0.1.0. The Redis (0.2.0) and Postgres (0.3.0) backends will arrive as extras.
 
 ## Development install
 
