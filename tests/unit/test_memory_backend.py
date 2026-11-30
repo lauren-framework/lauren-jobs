@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from typing import Any, cast
 
 import pytest
 from lauren.scheduling import ManualClock, SystemClock
@@ -13,7 +14,7 @@ from lauren_jobs._types import JobError
 from lauren_jobs.testing import BACKEND_CONTRACT_CHECKS, run_backend_contract
 
 
-def _env(job_id: str, clock: ManualClock, **kw: object) -> JobEnvelope:
+def _env(job_id: str, clock: ManualClock, **kw: Any) -> JobEnvelope:
     return JobEnvelope(id=job_id, name="n", queue="q", payload=b"{}", enqueued_at=clock.now(), **kw)  # type: ignore[arg-type]
 
 
@@ -45,7 +46,10 @@ async def test_contract_reports_a_broken_backend() -> None:
 
     with pytest.raises(AssertionError):
         await run_backend_contract(
-            lambda: Lossy(clock=clock), now=clock.now, advance=clock.advance, checks=["basic_lifecycle"]
+            lambda: Lossy(clock=clock),
+            now=clock.now,
+            advance=clock.advance,
+            checks=["basic_lifecycle"],
         )
 
 
@@ -62,7 +66,7 @@ def test_constructor_validation_and_clock_adoption() -> None:
     with pytest.raises(ValueError):
         MemoryJobBackend(max_finished=True)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="mode"):
-        InlineJobBackend(mode="later")  # type: ignore[arg-type]
+        InlineJobBackend(mode=cast(Any, "later"))
     own, other = ManualClock(), ManualClock()
     backend = MemoryJobBackend(clock=own)
     backend.use_clock(other)
@@ -91,7 +95,9 @@ async def test_priority_then_fifo_and_queue_order() -> None:
 async def test_finished_jobs_are_evicted_beyond_max_finished_but_dead_are_kept() -> None:
     clock = ManualClock()
     backend = MemoryJobBackend(clock=clock, max_finished=2)
-    await backend.push([_env(f"j{i}", clock) for i in range(4)] + [_env("d", clock, max_attempts=1)])
+    await backend.push(
+        [_env(f"j{i}", clock) for i in range(4)] + [_env("d", clock, max_attempts=1)]
+    )
     for env in await backend.fetch(["q"], limit=10, lease=30, worker_id="w"):
         if env.id == "d":
             error = JobError(code="exception", type="E", message="m")
@@ -112,7 +118,9 @@ async def test_finished_jobs_are_evicted_beyond_max_finished_but_dead_are_kept()
 async def test_peek_filters_by_state_and_inline_history_records_pushes() -> None:
     clock = ManualClock()
     backend = InlineJobBackend(clock=clock)
-    await backend.push([_env("a", clock), _env("b", clock, run_at=clock.now() + timedelta(seconds=5))])
+    await backend.push(
+        [_env("a", clock), _env("b", clock, run_at=clock.now() + timedelta(seconds=5))]
+    )
     assert [r.id for r in backend.peek(JobState.QUEUED)] == ["a"]
     assert [r.id for r in backend.peek(JobState.SCHEDULED)] == ["b"]
     assert {r.id for r in backend.peek()} == {"a", "b"}

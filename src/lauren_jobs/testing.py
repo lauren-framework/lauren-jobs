@@ -173,7 +173,9 @@ class JobsTester:
         """Drain, then jump the clock to the next scheduled job and repeat until none is scheduled."""
         ran = await self.drain()
         for _ in range(max_steps):
-            upcoming = [r.run_at for r in self._backend.peek(JobState.SCHEDULED) if r.run_at is not None]
+            upcoming = [
+                r.run_at for r in self._backend.peek(JobState.SCHEDULED) if r.run_at is not None
+            ]
             if not upcoming:
                 return ran
             target = min(upcoming)
@@ -242,7 +244,9 @@ async def _fetch_one(
     return got[0] if got else None
 
 
-async def _basic_lifecycle(make: MakeBackend, now: Now, advance: Advance | None, lease: float) -> None:
+async def _basic_lifecycle(
+    make: MakeBackend, now: Now, advance: Advance | None, lease: float
+) -> None:
     backend = make()
     _expect(await backend.get("nope") is None, "get() of an unknown id returns None")
     await backend.push([_env(1, now=now())])
@@ -266,14 +270,18 @@ async def _basic_lifecycle(make: MakeBackend, now: Now, advance: Advance | None,
         "complete() by the lease holder succeeds",
     )
     record = await backend.get("job-0001")
-    _expect(record is not None and record.state is JobState.SUCCEEDED, "a completed job is succeeded")
+    _expect(
+        record is not None and record.state is JobState.SUCCEEDED, "a completed job is succeeded"
+    )
     _expect(
         not await backend.complete("job-0001", worker_id=_WORKER_A, attempt=1),
         "complete() twice is refused",
     )
 
 
-async def _metadata_roundtrip(make: MakeBackend, now: Now, advance: Advance | None, lease: float) -> None:
+async def _metadata_roundtrip(
+    make: MakeBackend, now: Now, advance: Advance | None, lease: float
+) -> None:
     backend = make()
     when = now()
     await backend.push(
@@ -298,7 +306,9 @@ async def _metadata_roundtrip(make: MakeBackend, now: Now, advance: Advance | No
         got.request_id == "req-1" and got.unique_key == "u-1",
         "request_id and unique_key round-trip",
     )
-    _expect(got.traceparent is not None and got.traceparent.endswith("-01"), "traceparent round-trips")
+    _expect(
+        got.traceparent is not None and got.traceparent.endswith("-01"), "traceparent round-trips"
+    )
     _expect(got.enqueued_at == when, "enqueued_at round-trips")
     unicode_env = dataclasses.replace(_env(2, now=when), payload='{"s":"héllo ☃"}'.encode())
     await backend.push([unicode_env])
@@ -325,7 +335,9 @@ async def _ordering(make: MakeBackend, now: Now, advance: Advance | None, lease:
     )
 
 
-async def _queues_and_limit(make: MakeBackend, now: Now, advance: Advance | None, lease: float) -> None:
+async def _queues_and_limit(
+    make: MakeBackend, now: Now, advance: Advance | None, lease: float
+) -> None:
     backend = make()
     t = now()
     await backend.push(
@@ -358,7 +370,9 @@ async def _queues_and_limit(make: MakeBackend, now: Now, advance: Advance | None
     _expect(set(only) == {"a"}, "stats(queue) reports only that queue")
 
 
-async def _scheduled_promotion(make: MakeBackend, now: Now, advance: Advance | None, lease: float) -> None:
+async def _scheduled_promotion(
+    make: MakeBackend, now: Now, advance: Advance | None, lease: float
+) -> None:
     if advance is None:
         return
     backend = make()
@@ -370,7 +384,9 @@ async def _scheduled_promotion(make: MakeBackend, now: Now, advance: Advance | N
         "a job with a future run_at is scheduled",
     )
     got = await backend.fetch([_QUEUE], limit=5, lease=lease, worker_id=_WORKER_A)
-    _expect([e.id for e in got] == ["job-0002"], "a scheduled job is not fetched before it is promoted")
+    _expect(
+        [e.id for e in got] == ["job-0002"], "a scheduled job is not fetched before it is promoted"
+    )
     await backend.complete("job-0002", worker_id=_WORKER_A, attempt=1)
     _expect(await backend.promote_scheduled(now()) == 0, "nothing is due yet")
     await _advance(advance, lease * 1.5)
@@ -404,7 +420,8 @@ async def _lease_expiry(make: MakeBackend, now: Now, advance: Advance | None, le
         "the worker that lost its lease cannot complete the job",
     )
     _expect(
-        await backend.fail("job-0001", worker_id=_WORKER_A, attempt=1, error=_err(), retry_at=None) is None,
+        await backend.fail("job-0001", worker_id=_WORKER_A, attempt=1, error=_err(), retry_at=None)
+        is None,
         "the worker that lost its lease cannot fail the job",
     )
     result = await backend.heartbeat(["job-0001"], lease=lease, worker_id=_WORKER_A)
@@ -415,7 +432,9 @@ async def _lease_expiry(make: MakeBackend, now: Now, advance: Advance | None, le
     )
 
 
-async def _lease_expiry_exhausted(make: MakeBackend, now: Now, advance: Advance | None, lease: float) -> None:
+async def _lease_expiry_exhausted(
+    make: MakeBackend, now: Now, advance: Advance | None, lease: float
+) -> None:
     if advance is None:
         return
     backend = make()
@@ -452,7 +471,9 @@ async def _heartbeat(make: MakeBackend, now: Now, advance: Advance | None, lease
         "heartbeat() reports unknown ids as lost and keeps its own",
     )
     await _advance(advance, lease * 0.6)  # past the original lease, inside the extended one
-    _expect(await _fetch_one(backend, _WORKER_B, lease=lease) is None, "a heartbeat extends the lease")
+    _expect(
+        await _fetch_one(backend, _WORKER_B, lease=lease) is None, "a heartbeat extends the lease"
+    )
     await _advance(advance, lease * 1.0)  # past the extended lease
     again = await _fetch_one(backend, _WORKER_B, lease=lease)
     _expect(
@@ -463,14 +484,20 @@ async def _heartbeat(make: MakeBackend, now: Now, advance: Advance | None, lease
     _expect("job-0001" in stolen.lost, "another worker's job is reported as lost")
 
 
-async def _fail_retry_dead(make: MakeBackend, now: Now, advance: Advance | None, lease: float) -> None:
+async def _fail_retry_dead(
+    make: MakeBackend, now: Now, advance: Advance | None, lease: float
+) -> None:
     backend = make()
     await backend.push([_env(1, now=now(), max_attempts=3)])
     first = await _fetch_one(backend, lease=lease)
     _expect(first is not None, "leased")
     retry_at = now() + timedelta(seconds=lease)
-    state = await backend.fail("job-0001", worker_id=_WORKER_A, attempt=1, error=_err(), retry_at=retry_at)
-    _expect(state is JobState.SCHEDULED, f"a failure with a future retry_at is scheduled (got {state})")
+    state = await backend.fail(
+        "job-0001", worker_id=_WORKER_A, attempt=1, error=_err(), retry_at=retry_at
+    )
+    _expect(
+        state is JobState.SCHEDULED, f"a failure with a future retry_at is scheduled (got {state})"
+    )
     record = await backend.get("job-0001")
     _expect(
         record is not None
@@ -479,12 +506,16 @@ async def _fail_retry_dead(make: MakeBackend, now: Now, advance: Advance | None,
         and record.attempt == 1,
         "the error and the attempt count are kept",
     )
-    _expect(await _fetch_one(backend, lease=lease) is None, "a retry is not runnable before its time")
+    _expect(
+        await _fetch_one(backend, lease=lease) is None, "a retry is not runnable before its time"
+    )
     if advance is not None:
         await _advance(advance, lease * 1.5)
         await backend.promote_scheduled(now())
         again = await _fetch_one(backend, lease=lease)
-        _expect(again is not None and again.attempt == 2, "after its time the retry runs as attempt 2")
+        _expect(
+            again is not None and again.attempt == 2, "after its time the retry runs as attempt 2"
+        )
     else:
         await backend.cancel("job-0001")
         await backend.push([_env(2, now=now())])
@@ -503,7 +534,9 @@ async def _fail_retry_dead(make: MakeBackend, now: Now, advance: Advance | None,
     _expect(due is None, "a finished job cannot be failed again")
 
 
-async def _retry_due_now(make: MakeBackend, now: Now, advance: Advance | None, lease: float) -> None:
+async def _retry_due_now(
+    make: MakeBackend, now: Now, advance: Advance | None, lease: float
+) -> None:
     backend = make()
     await backend.push([_env(1, now=now())])
     _expect(await _fetch_one(backend, lease=lease) is not None, "leased")
@@ -519,7 +552,9 @@ async def _retry_due_now(make: MakeBackend, now: Now, advance: Advance | None, l
     _expect(again is not None and again.attempt == 2, "and runs right away as the next attempt")
 
 
-async def _dead_and_requeue(make: MakeBackend, now: Now, advance: Advance | None, lease: float) -> None:
+async def _dead_and_requeue(
+    make: MakeBackend, now: Now, advance: Advance | None, lease: float
+) -> None:
     backend = make()
     t = now()
     await backend.push(
@@ -530,7 +565,9 @@ async def _dead_and_requeue(make: MakeBackend, now: Now, advance: Advance | None
         ]
     )
     for env in await backend.fetch([_QUEUE], limit=3, lease=lease, worker_id=_WORKER_A):
-        await backend.fail(env.id, worker_id=_WORKER_A, attempt=env.attempt, error=_err(), retry_at=None)
+        await backend.fail(
+            env.id, worker_id=_WORKER_A, attempt=env.attempt, error=_err(), retry_at=None
+        )
     dead = await backend.dead()
     _expect(
         [r.id for r in dead] == ["job-0003", "job-0002", "job-0001"]
@@ -551,7 +588,9 @@ async def _dead_and_requeue(make: MakeBackend, now: Now, advance: Advance | None
         record is not None and record.state is JobState.QUEUED and record.attempt == 0,
         "a requeued job is queued with a fresh attempt count",
     )
-    _expect({r.id for r in await backend.dead()} == {"job-0003"}, "requeued jobs leave the dead list")
+    _expect(
+        {r.id for r in await backend.dead()} == {"job-0003"}, "requeued jobs leave the dead list"
+    )
     again = await backend.fetch([_QUEUE], limit=5, lease=lease, worker_id=_WORKER_B)
     _expect(
         {e.id for e in again} == {"job-0001", "job-0002"} and all(e.attempt == 1 for e in again),
@@ -588,7 +627,9 @@ async def _cancel(make: MakeBackend, now: Now, advance: Advance | None, lease: f
         "the request flags the running job",
     )
     beat = await backend.heartbeat(["job-0003"], lease=lease, worker_id=_WORKER_A)
-    _expect("job-0003" in beat.cancel_requested, "the next heartbeat tells the worker it was cancelled")
+    _expect(
+        "job-0003" in beat.cancel_requested, "the next heartbeat tells the worker it was cancelled"
+    )
     state = await backend.fail(
         "job-0003",
         worker_id=_WORKER_A,
@@ -648,7 +689,8 @@ async def _fencing(make: MakeBackend, now: Now, advance: Advance | None, lease: 
         "a stale attempt cannot complete the job",
     )
     _expect(
-        await backend.fail("job-0001", worker_id=_WORKER_B, attempt=1, error=_err(), retry_at=None) is None,
+        await backend.fail("job-0001", worker_id=_WORKER_B, attempt=1, error=_err(), retry_at=None)
+        is None,
         "another worker cannot fail the job",
     )
     _expect(
@@ -659,7 +701,9 @@ async def _fencing(make: MakeBackend, now: Now, advance: Advance | None, lease: 
     _expect(record is not None and record.state is JobState.RUNNING, "refused calls change nothing")
 
 
-async def _concurrent_fetchers(make: MakeBackend, now: Now, advance: Advance | None, lease: float) -> None:
+async def _concurrent_fetchers(
+    make: MakeBackend, now: Now, advance: Advance | None, lease: float
+) -> None:
     backend = make()
     total, fetchers = 60, 20
     t = now()
@@ -680,7 +724,9 @@ async def _concurrent_fetchers(make: MakeBackend, now: Now, advance: Advance | N
     _expect(len(flat) == total, f"every job is leased exactly once (leased {len(flat)} of {total})")
 
 
-async def _enqueue_validation(make: MakeBackend, now: Now, advance: Advance | None, lease: float) -> None:
+async def _enqueue_validation(
+    make: MakeBackend, now: Now, advance: Advance | None, lease: float
+) -> None:
     backend = make()
     await backend.push([_env(1, now=now())])
     try:
@@ -744,13 +790,18 @@ async def run_backend_contract(
         async def test_memory_contract(check):
             clock = ManualClock()
             await run_backend_contract(
-                lambda: MemoryJobBackend(clock=clock), now=clock.now, advance=clock.advance, checks=[check]
+                lambda: MemoryJobBackend(clock=clock),
+                now=clock.now,
+                advance=clock.advance,
+                checks=[check],
             )
     """
     selected = list(BACKEND_CONTRACT_CHECKS if checks is None else checks)
     unknown = [name for name in selected if name not in _CHECKS]
     if unknown:
-        raise ValueError(f"unknown contract check(s) {unknown}; choose from {list(BACKEND_CONTRACT_CHECKS)}")
+        raise ValueError(
+            f"unknown contract check(s) {unknown}; choose from {list(BACKEND_CONTRACT_CHECKS)}"
+        )
     for name in selected:
         await _CHECKS[name](make_backend, now, advance, lease)
 

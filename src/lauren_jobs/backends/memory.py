@@ -216,7 +216,9 @@ class MemoryJobBackend:
                     leased.append(replace(row.env, attempt=row.attempt))
             return leased
 
-    async def heartbeat(self, job_ids: Sequence[str], *, lease: float, worker_id: str) -> HeartbeatResult:
+    async def heartbeat(
+        self, job_ids: Sequence[str], *, lease: float, worker_id: str
+    ) -> HeartbeatResult:
         with self._lock:
             now = self._clock.now()
             cancel: set[str] = set()

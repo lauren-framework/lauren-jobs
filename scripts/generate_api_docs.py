@@ -40,12 +40,30 @@ _SECTIONS: list[tuple[str, list[str]]] = [
     ),
     (
         "Runtime and workers",
-        ["JobsRuntime", "JobTable", "JobBinding", "WorkerOptions", "WorkerSupervisor", "WorkerReport"],
+        [
+            "JobsRuntime",
+            "JobTable",
+            "JobBinding",
+            "WorkerOptions",
+            "WorkerSupervisor",
+            "WorkerReport",
+        ],
     ),
-    ("Backends", ["JobBackend", "JobEnvelope", "HeartbeatResult", "MemoryJobBackend", "InlineJobBackend"]),
+    (
+        "Backends",
+        ["JobBackend", "JobEnvelope", "HeartbeatResult", "MemoryJobBackend", "InlineJobBackend"],
+    ),
     (
         "Signals",
-        ["JobEvent", "JobEnqueued", "JobStarted", "JobSucceeded", "JobFailed", "JobDead", "JobCancelled"],
+        [
+            "JobEvent",
+            "JobEnqueued",
+            "JobStarted",
+            "JobSucceeded",
+            "JobFailed",
+            "JobDead",
+            "JobCancelled",
+        ],
     ),
     ("Request-context seam", ["RequestContextAdapter", "RequestMeta", "NullRequestContextAdapter"]),
 ]

@@ -13,7 +13,7 @@ execution in the worker.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
@@ -45,5 +45,5 @@ class NullRequestContextAdapter:
         return RequestMeta()
 
     @contextlib.contextmanager
-    def activate(self, meta: RequestMeta) -> Iterator[None]:
+    def activate(self, meta: RequestMeta) -> Generator[None, None, None]:
         yield

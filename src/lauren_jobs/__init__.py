@@ -9,10 +9,12 @@ by workers that reuse your application module unchanged::
     class SendWelcomeEmail:
         user_id: int
 
+
     @injectable()
     class EmailJobs:
         @on_job(SendWelcomeEmail)
         async def send(self, job: SendWelcomeEmail, ctx: JobContext) -> None: ...
+
 
     @module(imports=[JobsModule.for_root(jobs=[SendWelcomeEmail])], providers=[EmailJobs])
     class AppModule: ...
@@ -58,57 +60,57 @@ from ._worker import WorkerOptions, WorkerReport, WorkerSupervisor
 from .backends import InlineJobBackend, MemoryJobBackend
 
 __all__ = [
-    # defining jobs
-    "job",
-    "on_job",
-    "JobMeta",
-    "OnJobMeta",
-    "Unique",
     "Backoff",
-    "JobContext",
-    # control flow
-    "RetryJob",
     "DiscardJob",
-    "JobTimeoutError",
-    # enqueueing and inspecting
-    "JobQueue",
-    "JobRef",
-    "JobRecord",
-    "JobState",
-    "JobError",
-    "JobErrorCode",
-    "JobRegistry",
-    # module wiring
-    "JobsModule",
-    "JobsSettings",
-    "Workers",
-    "validate_jobs",
-    "attach_signals",
-    # runtime and workers
-    "JobsRuntime",
-    "JobTable",
-    "JobBinding",
-    "WorkerOptions",
-    "WorkerSupervisor",
-    "WorkerReport",
+    "HeartbeatResult",
+    "InlineJobBackend",
     # backends
     "JobBackend",
+    "JobBinding",
+    "JobCancelled",
+    "JobContext",
+    "JobDead",
+    "JobEnqueued",
     "JobEnvelope",
-    "HeartbeatResult",
-    "MemoryJobBackend",
-    "InlineJobBackend",
+    "JobError",
+    "JobErrorCode",
     # signals
     "JobEvent",
-    "JobEnqueued",
-    "JobStarted",
-    "JobSucceeded",
     "JobFailed",
-    "JobDead",
-    "JobCancelled",
+    "JobMeta",
+    # enqueueing and inspecting
+    "JobQueue",
+    "JobRecord",
+    "JobRef",
+    "JobRegistry",
+    "JobStarted",
+    "JobState",
+    "JobSucceeded",
+    "JobTable",
+    "JobTimeoutError",
+    # module wiring
+    "JobsModule",
+    # runtime and workers
+    "JobsRuntime",
+    "JobsSettings",
+    "MemoryJobBackend",
+    "NullRequestContextAdapter",
+    "OnJobMeta",
     # request-context seam
     "RequestContextAdapter",
     "RequestMeta",
-    "NullRequestContextAdapter",
+    # control flow
+    "RetryJob",
+    "Unique",
+    "WorkerOptions",
+    "WorkerReport",
+    "WorkerSupervisor",
+    "Workers",
+    "attach_signals",
+    # defining jobs
+    "job",
+    "on_job",
+    "validate_jobs",
 ]
 
 try:

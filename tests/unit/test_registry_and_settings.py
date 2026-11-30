@@ -4,6 +4,7 @@ import asyncio
 import random
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Any, cast
 
 import pytest
 from lauren import StartupError
@@ -67,10 +68,14 @@ def test_registry_basics() -> None:
 def test_registry_rejects_unregistered_inherited_and_duplicate_names() -> None:
     with pytest.raises(StartupError) as info:
         JobRegistry([Undecorated])
-    assert _reason(info.value) == "jobs_unregistered_type" and "decorate it with @job" in str(info.value)
+    assert _reason(info.value) == "jobs_unregistered_type" and "decorate it with @job" in str(
+        info.value
+    )
     with pytest.raises(StartupError) as inherited:
         JobRegistry([Child])
-    assert _reason(inherited.value) == "jobs_unregistered_type" and "inherits @job" in str(inherited.value)
+    assert _reason(inherited.value) == "jobs_unregistered_type" and "inherits @job" in str(
+        inherited.value
+    )
 
     @job(name="r.one")
     @dataclass
@@ -100,7 +105,7 @@ def test_registry_rejects_unregistered_inherited_and_duplicate_names() -> None:
         {"queues": {"a": True}},
     ],
 )
-def test_workers_validation(kwargs: dict[str, object]) -> None:
+def test_workers_validation(kwargs: dict[str, Any]) -> None:
     with pytest.raises(StartupError) as info:
         Workers(**kwargs)  # type: ignore[arg-type]
     assert _reason(info.value) == "jobs_config"
@@ -118,9 +123,15 @@ def test_workers_weights_and_options_resolution() -> None:
         request_context=NullRequestContextAdapter(),
     )
     options = WorkerOptions.resolve(Workers(concurrency=5, drain_timeout=3), settings, ["x", "y"])
-    assert options.queues == (("x", 1), ("y", 1)) and options.lease == 60.0 and options.concurrency == 5
+    assert (
+        options.queues == (("x", 1), ("y", 1))
+        and options.lease == 60.0
+        and options.concurrency == 5
+    )
     assert options.drain_timeout == 3.0 and options.stop_when_empty is False
-    pinned = WorkerOptions.resolve(Workers(queues={"q": 2}, lease=9.0, stop_when_empty=True), settings, ["x"])
+    pinned = WorkerOptions.resolve(
+        Workers(queues={"q": 2}, lease=9.0, stop_when_empty=True), settings, ["x"]
+    )
     assert pinned.queues == (("q", 2),) and pinned.lease == 9.0 and pinned.stop_when_empty
 
 
@@ -137,7 +148,7 @@ def test_workers_weights_and_options_resolution() -> None:
         {"backend": object()},
     ],
 )
-def test_for_root_validation(kwargs: dict[str, object]) -> None:
+def test_for_root_validation(kwargs: dict[str, Any]) -> None:
     with pytest.raises(StartupError) as info:
         JobsModule.for_root(**kwargs)  # type: ignore[arg-type]
     assert _reason(info.value) == "jobs_config"
@@ -147,7 +158,7 @@ def test_for_root_rejects_embedded_workers_on_an_inline_backend() -> None:
     with pytest.raises(StartupError, match="cannot serve long-running"):
         JobsModule.for_root(backend=InlineJobBackend(), embedded_workers=Workers())
     with pytest.raises(StartupError):
-        JobsModule.for_root_async(backend_factory="nope")  # type: ignore[arg-type]
+        JobsModule.for_root_async(backend_factory=cast(Any, "nope"))
 
 
 def test_for_root_adopts_the_given_clock_and_defaults_to_memory() -> None:
@@ -215,7 +226,9 @@ async def test_negative_delays_are_rejected_by_the_queue() -> None:
         with pytest.raises(ValueError):
             await queue.enqueue_many([Greet("a")], unique_keys=["x", "y"])
         assert await queue.enqueue_many([]) == []
-        assert (await queue.enqueue(Greet("ok"), delay=timedelta(seconds=1))).state.value == "scheduled"
+        assert (
+            await queue.enqueue(Greet("ok"), delay=timedelta(seconds=1))
+        ).state.value == "scheduled"
 
 
 def datetime_aware():  # type: ignore[no-untyped-def]

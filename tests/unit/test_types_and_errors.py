@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from typing import Any, cast
 
 import pytest
 
@@ -18,7 +19,11 @@ NOW = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 
 
 def test_terminal_states() -> None:
-    assert {s for s in JobState if s.terminal} == {JobState.SUCCEEDED, JobState.DEAD, JobState.CANCELLED}
+    assert {s for s in JobState if s.terminal} == {
+        JobState.SUCCEEDED,
+        JobState.DEAD,
+        JobState.CANCELLED,
+    }
     assert str(JobState.QUEUED) == "queued"
 
 
@@ -46,7 +51,13 @@ def test_envelope_wire_round_trip() -> None:
     back = JobEnvelope.from_wire(wire)
     assert back.id == "abc" and back.run_at == env.run_at and back.enqueued_at == NOW
     assert json.loads(back.payload) == {"a": [1, "é"]}
-    assert (back.queue, back.max_attempts, back.priority, back.attempt, back.lease) == ("q", 4, 2, 1, 12.0)
+    assert (back.queue, back.max_attempts, back.priority, back.attempt, back.lease) == (
+        "q",
+        4,
+        2,
+        1,
+        12.0,
+    )
     assert (back.unique_key, back.request_id, back.traceparent) == ("k", "r", "00-x-y-01")
     assert JobEnvelope.from_wire(wire.decode()).id == "abc"  # str input too
 
@@ -77,7 +88,7 @@ def test_to_seconds() -> None:
     assert to_seconds(3, what="x") == 3.0
     for bad in ("5", True, [1]):
         with pytest.raises(TypeError):
-            to_seconds(bad, what="x")  # type: ignore[arg-type]
+            to_seconds(cast(Any, bad), what="x")
     for bad_value in (-1, float("nan"), float("inf"), timedelta(seconds=-1)):
         with pytest.raises(ValueError):
             to_seconds(bad_value, what="x")

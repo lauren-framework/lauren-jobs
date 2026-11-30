@@ -86,14 +86,19 @@ class QueuePicker:
 
     __slots__ = ("_queues", "_rng")
 
-    def __init__(self, weights: Sequence[tuple[str, int]], rng: random.Random | None = None) -> None:
+    def __init__(
+        self, weights: Sequence[tuple[str, int]], rng: random.Random | None = None
+    ) -> None:
         self._queues = tuple(weights)
         self._rng = rng or random.Random()
 
     def order(self) -> list[str]:
         if len(self._queues) == 1:
             return [self._queues[0][0]]
-        keyed = [((self._rng.random() or 1e-12) ** (1.0 / weight), queue) for queue, weight in self._queues]
+        keyed = [
+            ((self._rng.random() or 1e-12) ** (1.0 / weight), queue)
+            for queue, weight in self._queues
+        ]
         keyed.sort(key=lambda item: item[0], reverse=True)
         return [queue for _, queue in keyed]
 
@@ -247,7 +252,9 @@ class WorkerSupervisor:
         except asyncio.CancelledError:
             # The drain gave up on this job: hand the lease back so it is retried elsewhere.
             try:
-                self._report.released += await rt.backend.release([env.id], worker_id=self.worker_id)
+                self._report.released += await rt.backend.release(
+                    [env.id], worker_id=self.worker_id
+                )
             except Exception as exc:
                 rt.log_error(f"worker {self.worker_id}: releasing job {env.id} failed: {exc!r}")
             raise
@@ -266,7 +273,9 @@ class WorkerSupervisor:
             if not ids:
                 continue
             try:
-                result = await rt.backend.heartbeat(ids, lease=self._opts.lease, worker_id=self.worker_id)
+                result = await rt.backend.heartbeat(
+                    ids, lease=self._opts.lease, worker_id=self.worker_id
+                )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

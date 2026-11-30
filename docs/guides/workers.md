@@ -83,9 +83,11 @@ Lifecycle events are published on the app's `SignalBus`:
 ```python
 from lauren_jobs import JobFailed
 
+
 @app.signals.on(JobFailed)
-async def log_failure(event: JobFailed) -> None:
-    ...   # event.will_retry, event.retry_at, event.error
+async def log_failure(
+    event: JobFailed,
+) -> None: ...  # event.will_retry, event.retry_at, event.error
 ```
 
 `JobEnqueued` (in the enqueuing process), `JobStarted`, `JobSucceeded`, `JobFailed`, `JobDead`
@@ -103,7 +105,7 @@ async def log_failure(event: JobFailed) -> None:
 
 ```python
 JobsModule.for_root_async(
-    backend_factory=lambda settings: MemoryJobBackend(),   # sync or async
+    backend_factory=lambda settings: MemoryJobBackend(),  # sync or async
     injects=[AppSettings],
     imports=[ConfigModule],
     jobs=[SendWelcomeEmail],

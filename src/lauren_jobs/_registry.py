@@ -22,7 +22,7 @@ class JobRegistry:
     job metadata; it holds no per-app state.
     """
 
-    __slots__ = ("_default_queue", "_by_type", "_by_name")
+    __slots__ = ("_by_name", "_by_type", "_default_queue")
 
     def __init__(self, job_types: Iterable[type], *, default_queue: str = "default") -> None:
         self._default_queue = default_queue
@@ -88,7 +88,9 @@ class JobRegistry:
     def queues(self) -> tuple[str, ...]:
         """Every queue a registered job uses (the default queue included), in first-use order."""
         seen = dict.fromkeys([self._default_queue])
-        seen.update(dict.fromkeys(meta.queue or self._default_queue for meta in self._by_type.values()))
+        seen.update(
+            dict.fromkeys(meta.queue or self._default_queue for meta in self._by_type.values())
+        )
         return tuple(seen)
 
     def __iter__(self) -> Iterator[type]:
