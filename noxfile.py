@@ -69,8 +69,8 @@ def _install_dev(session: nox.Session) -> None:
 
 
 def _install_all(session: nox.Session) -> None:
-    """Install all extras + dev deps (used for extras-matrix tests)."""
-    session.run("uv", "sync", "--extra", "all", "--extra", "dev", "--active", external=True)
+    """Install every extra + dev deps (0.1.0 has no optional backends yet, so this is ``dev``)."""
+    _install_dev(session)
 
 
 # ---------------------------------------------------------------------------
@@ -102,6 +102,14 @@ def tests_integration(session: nox.Session) -> None:
     session.run("pytest", str(TESTS_DIR / "integration"), *args)
 
 
+@nox.session(python=PRIMARY_PYTHON, name="tests_e2e")
+def tests_e2e(session: nox.Session) -> None:
+    """Run only the subprocess end-to-end tests under tests/e2e/."""
+    _install_dev(session)
+    args = session.posargs or ["-q"]
+    session.run("pytest", str(TESTS_DIR / "e2e"), *args)
+
+
 @nox.session(python=PRIMARY_PYTHON, name="tests_extras")
 def tests_extras(session: nox.Session) -> None:
     """Verify import guards work correctly for each optional-dep combination.
@@ -118,9 +126,14 @@ def tests_extras(session: nox.Session) -> None:
         session.log(f"--- Testing extra: {extra!r} ---")
         if extra:
             session.run(
-                "uv", "sync",
-                "--extra", extra, "--extra", "dev",
-                "--active", external=True,
+                "uv",
+                "sync",
+                "--extra",
+                extra,
+                "--extra",
+                "dev",
+                "--active",
+                external=True,
             )
         else:
             _install_dev(session)
@@ -285,10 +298,7 @@ def build(session: nox.Session) -> None:
 def build_check(session: nox.Session) -> None:
     """Validate the built distributions with ``twine check``."""
     if not DIST_DIR.exists() or not any(DIST_DIR.iterdir()):
-        session.error(
-            "dist/ is empty; run `nox -s build` first or chain them: "
-            "`nox -s build build_check`."
-        )
+        session.error("dist/ is empty; run `nox -s build` first or chain them: `nox -s build build_check`.")
     session.install("twine>=5.1")
     session.run("twine", "check", *[str(p) for p in DIST_DIR.iterdir()])
 
@@ -337,9 +347,16 @@ def release(session: nox.Session) -> None:
 def clean(session: nox.Session) -> None:
     """Remove build artefacts, caches, and the docs site."""
     targets = [
-        BUILD_DIR, DIST_DIR, DOCS_BUILD_DIR,
-        ROOT / ".pytest_cache", ROOT / ".mypy_cache", ROOT / ".ruff_cache",
-        ROOT / ".coverage", ROOT / "htmlcov", ROOT / "coverage.xml", ROOT / ".nox",
+        BUILD_DIR,
+        DIST_DIR,
+        DOCS_BUILD_DIR,
+        ROOT / ".pytest_cache",
+        ROOT / ".mypy_cache",
+        ROOT / ".ruff_cache",
+        ROOT / ".coverage",
+        ROOT / "htmlcov",
+        ROOT / "coverage.xml",
+        ROOT / ".nox",
     ]
     for path in targets:
         if path.exists():
@@ -405,8 +422,25 @@ def ci(session: nox.Session) -> None:
 
 
 __all__ = [
-    "benchmark", "build", "build_check", "ci", "clean", "coverage",
-    "docs", "docs_install", "docs_serve", "eval_", "format",
-    "lint", "llms_check", "prek", "release", "release_test",
-    "tests", "tests_integration", "tests_unit", "tests_verbose", "typecheck",
+    "benchmark",
+    "build",
+    "build_check",
+    "ci",
+    "clean",
+    "coverage",
+    "docs",
+    "docs_install",
+    "docs_serve",
+    "eval_",
+    "format",
+    "lint",
+    "llms_check",
+    "prek",
+    "release",
+    "release_test",
+    "tests",
+    "tests_integration",
+    "tests_unit",
+    "tests_verbose",
+    "typecheck",
 ]
