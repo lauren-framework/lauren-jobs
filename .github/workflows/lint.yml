@@ -38,7 +38,6 @@ jobs:
   mypy:
     name: mypy
     runs-on: ubuntu-latest
-    continue-on-error: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install uv
@@ -54,7 +53,6 @@ jobs:
   llms-txt-sync:
     name: llms-full.txt is in sync
     runs-on: ubuntu-latest
-    continue-on-error: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install uv

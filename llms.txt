@@ -1,28 +1,51 @@
 # lauren-jobs
 
-> TODO: one-sentence description of this Lauren companion package.
+> Durable background jobs for the Lauren web framework: typed payloads, DI-aware handlers, retries with backoff, timeouts, dead letters, leases and pluggable backends.
 
-lauren-jobs extends the [Lauren web framework](https://github.com/lauren-framework/lauren-framework)
-with TODO.  It integrates through Lauren's DI container — inject
-`JobsService` wherever `@injectable` is resolved.
+lauren-jobs (0.1.0) is a companion package for [Lauren](https://github.com/lauren-framework/lauren-framework)
+(`lauren>=1.13.0`). A payload is plain data marked with `@job(...)`; its handler is an
+`@on_job(PayloadType)` method on an ordinary `@injectable` provider (constructor DI). Application
+code enqueues through the injectable `JobQueue`. Workers run inside the web process
+(`embedded_workers=Workers(...)`) or as a separate process (`python -m lauren_jobs work pkg.mod:AppModule`
+or the `jobs:work` command), reusing the same application module. Each execution gets a fresh unit-of-work
+DI scope. **Delivery is at-least-once: handlers must be idempotent.**
 
 ## Quick start
 
     pip install lauren-jobs
 
-    from lauren_jobs import JobsModule
-    from lauren import LaurenFactory, module
+    @job(queue="emails", max_attempts=3)
+    @dataclass(frozen=True)
+    class SendWelcomeEmail:
+        user_id: int
 
-    @module(imports=[JobsModule.for_root()])
-    class AppModule: pass
+    @injectable()
+    class EmailJobs:
+        @on_job(SendWelcomeEmail)
+        async def send(self, job: SendWelcomeEmail, ctx: JobContext) -> None: ...
 
-    app = LaurenFactory.create(AppModule)
+    @module(imports=[JobsModule.for_root(jobs=[SendWelcomeEmail])], providers=[EmailJobs])
+    class AppModule: ...
+
+    await queue.enqueue(SendWelcomeEmail(user_id=1), delay=timedelta(seconds=30))
 
 ## Key symbols
 
-- `JobsModule` — module factory, call `.for_root(config)` or `.for_testing()`
-- `JobsService` — injectable singleton; TODO
-- `JobsConfig` — configuration dataclass
+- `job`, `on_job`, `JobMeta`, `OnJobMeta`, `Unique`, `Backoff` — define jobs and handlers
+- `JobContext` — attempt, ids, `heartbeat()`, cooperative `cancelled`
+- `RetryJob`, `DiscardJob`, `JobTimeoutError` — control flow from handlers
+- `JobQueue`, `JobRef`, `JobRecord`, `JobState`, `JobError`, `JobErrorCode`, `JobRegistry` — enqueue and inspect
+- `JobsModule` (`for_root`, `for_root_async`, `for_testing`), `JobsSettings`, `Workers`, `validate_jobs`, `attach_signals`
+- `JobsRuntime`, `JobTable`, `JobBinding`, `WorkerOptions`, `WorkerSupervisor`, `WorkerReport` — runtime and workers
+- `JobBackend`, `JobEnvelope`, `HeartbeatResult`, `MemoryJobBackend`, `InlineJobBackend` — backends
+- `JobEnqueued`, `JobStarted`, `JobSucceeded`, `JobFailed`, `JobDead`, `JobCancelled`, `JobEvent` — signals
+- `RequestContextAdapter`, `RequestMeta`, `NullRequestContextAdapter` — request-context seam (no-op today)
+- `lauren_jobs.testing`: `JobsTester`, `run_backend_contract`, `BACKEND_CONTRACT_CHECKS`
+
+## Not in 0.1.0
+
+Redis and Postgres backends, enforced `unique=`, recurring `Schedule`, `keep_results` / `wait()`,
+`JobsAdminModule`, payload versioning, request-context propagation (the adapter is a no-op).
 
 ## Links
 
