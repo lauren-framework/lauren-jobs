@@ -1,54 +1,126 @@
 ---
 name: using-lauren-jobs
-description: Use when wiring the lauren-jobs scaffold into a Lauren application and injecting its configuration service.
+description: Define, enqueue, run and test durable background jobs in a Lauren application with lauren-jobs (typed payloads, @on_job handlers with DI, retries, workers, backends)
 version: "1.0"
 ---
 
 # Using lauren-jobs
 
+Use `lauren-jobs` for work that must survive a restart, be retried or run later. Use core
+`BackgroundTasks` for cheap after-response work that may be lost. **Delivery is at-least-once:
+write idempotent handlers.**
+
 ## Install
 
 ```bash
-uv sync --group dev
+pip install lauren-jobs        # needs lauren>=1.13.0
 ```
 
-The package is not published yet; for a checkout use `uv add --editable ../lauren-jobs`.
-
-## Wire into a Lauren module
+## Define a job and its handler
 
 ```python
-from lauren import LaurenFactory, module
-from lauren_jobs import JobsModule, JobsConfig
+from dataclasses import dataclass
+from lauren import injectable
+from lauren_jobs import Backoff, JobContext, job, on_job
 
+
+@job(name="welcome-email", queue="emails", max_attempts=5,
+     backoff=Backoff.exponential(initial=2.0, max=600.0), timeout=30.0)
+@dataclass(frozen=True)
+class SendWelcomeEmail:
+    user_id: int
+
+
+@injectable()
+class EmailJobs:
+    def __init__(self, mailer: Mailer) -> None:
+        self._mailer = mailer
+
+    @on_job(SendWelcomeEmail)                      # (self, job: T[, ctx: JobContext]) only
+    async def send(self, job: SendWelcomeEmail, ctx: JobContext) -> None:
+        await self._mailer.send_welcome(job.user_id)
+```
+
+A handler class that injects `Scope.REQUEST` providers (db sessions, per-job caches) must be
+`@injectable(scope=Scope.REQUEST)`; a singleton `@injectable()` handler doing so raises
+`DIScopeViolationError` at startup. Each run resolves the handler in a fresh `app.scope("job:<name>")`.
+
+Rules: `@job(...)` and `@on_job(T)` are always called with arguments; one handler per job type;
+pin `name=` so refactors do not orphan queued jobs; a subclass of a payload is not a job unless
+decorated again.
+
+## Wire into a module
+
+```python
+from lauren import module
+from lauren_jobs import JobsModule, Workers
 
 @module(
-    imports=[
-        JobsModule.for_root(JobsConfig(example_setting="custom")),
-    ],
+    imports=[JobsModule.for_root(
+        jobs=[SendWelcomeEmail],                              # explicit allow-list
+        embedded_workers=Workers(queues=["emails"], concurrency=4),
+    )],
+    providers=[EmailJobs],
 )
-class AppModule:
-    pass
-
-
-app = LaurenFactory.create(AppModule)
+class AppModule: ...
 ```
 
-## Inject the service
+Default backend is `MemoryJobBackend` (not durable, not shared). Import `JobsModule` once per app.
+`JobsModule.for_root_async(backend_factory=..., injects=[...], imports=[...])` builds the backend
+through DI.
+
+## Enqueue
 
 ```python
-from lauren import injectable, Scope
-from lauren_jobs import JobsService
+from lauren_jobs import JobQueue
 
-
-@injectable(scope=Scope.SINGLETON)
-class MyService:
-    def __init__(self, svc: JobsService) -> None:
-        self._svc = svc
+ref = await queue.enqueue(SendWelcomeEmail(user_id=1), delay=timedelta(seconds=30))
+record = await queue.get(ref.id)       # state, attempt, last_error
+await queue.cancel(ref.id)
 ```
+
+`queue: JobQueue` is constructor-injected. Unregistered payload type -> `TypeError`. `TypedDict` payloads
+need `job=`.
+
+## Control flow in handlers
+
+`raise RetryJob("why", after=timedelta(minutes=5))`, `raise DiscardJob("why")`; anything else retries
+with backoff until `max_attempts`, then the job is `dead`. `await ctx.heartbeat()` for long jobs;
+poll `ctx.cancelled` in sync handlers.
+
+## Run workers
+
+- Embedded: `embedded_workers=Workers(...)` (hosted service in the web process).
+- Separate process: `python -m lauren_jobs work app.main:AppModule --queues emails -c 10`
+  (needs a shared backend; the memory backend is refused unless `--allow-private-backend`).
+- Commands: `jobs:status`, `jobs:dead`, `jobs:retry-dead`, `jobs:cancel`, `jobs:work`.
+- Fail fast: `validate_jobs(app)` right after `LaurenFactory.create`.
+- Custom `SignalBus`: call `attach_signals(bus)` before `LaurenFactory.create(..., signals=bus)`.
+
+## Test
+
+```python
+@module(imports=[JobsModule.for_testing(jobs=[SendWelcomeEmail])], providers=[EmailJobs, FakeMailer])
+class TestAppModule: ...
+
+jobs = await app.container.resolve(JobsTester)     # lauren_jobs.testing
+await queue.enqueue(SendWelcomeEmail(1))
+await jobs.drain()                                  # real handlers, real DI
+await jobs.fast_forward()                           # retries/delays via the fake clock
+assert jobs.succeeded and not jobs.dead
+```
+
+## Not in 0.1.0
+
+Redis/Postgres backends, enforced `unique=` (accepted, not suppressed), recurring `Schedule`,
+`keep_results`/`wait()`, `JobsAdminModule`, payload versioning, automatic request-id propagation
+(pass `request_id=`/`traceparent=` to `enqueue`, or supply a `RequestContextAdapter`).
 
 ## Common errors
 
-| Error | Cause | Fix |
-|---|---|---|
-| `MissingProviderError` | Module not in `imports=` | Add `JobsModule.for_root()` to the importing module |
-| `llms-full.txt out of sync` | New symbol not documented | Run `nox -s llms_check` and update the file |
+| Error | Fix |
+|---|---|
+| `StartupError` `jobs_missing_handler` / `jobs_ambiguous_handler` | Exactly one `@on_job` per listed job, on a visible provider |
+| `StartupError` `jobs_bad_handler_signature` | `(self, job: T[, ctx: JobContext])` |
+| `StartupError` `jobs_unregistered_type` | Add `@job(...)`; list the type in `jobs=[...]` |
+| "JobsRuntime is not attached to an app" | Custom bus: `attach_signals(bus)` |

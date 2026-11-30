@@ -1,35 +1,37 @@
-"""Unit tests for the public package surface and its version fallback."""
-
 from __future__ import annotations
 
-import importlib
-import importlib.metadata
-
-import pytest
+from pathlib import Path
 
 import lauren_jobs
 
-pytestmark = pytest.mark.unit
+ROOT = Path(__file__).resolve().parents[2]
 
 
-class TestPublicSurface:
-    def test_all_names_are_importable(self) -> None:
-        assert set(lauren_jobs.__all__) == {"JobsConfig", "JobsModule", "JobsService"}
-        for name in lauren_jobs.__all__:
-            assert getattr(lauren_jobs, name) is not None
+def test_every_name_in_all_exists_and_is_unique() -> None:
+    names = lauren_jobs.__all__
+    assert len(names) == len(set(names))
+    for name in names:
+        assert hasattr(lauren_jobs, name), name
 
-    def test_version_is_a_string(self) -> None:
-        assert isinstance(lauren_jobs.__version__, str)
-        assert lauren_jobs.__version__
 
-    def test_version_falls_back_when_metadata_is_missing(self, monkeypatch) -> None:
-        def missing(name: str) -> str:
-            raise importlib.metadata.PackageNotFoundError(name)
+def test_every_public_symbol_is_documented_in_llms_files() -> None:
+    full = (ROOT / "llms-full.txt").read_text(encoding="utf-8")
+    short = (ROOT / "llms.txt").read_text(encoding="utf-8")
+    assert "lauren-jobs" in short
+    missing = [name for name in lauren_jobs.__all__ if name not in full]
+    assert not missing, missing
 
-        with monkeypatch.context() as patch:
-            patch.setattr(importlib.metadata, "version", missing)
-            reloaded = importlib.reload(lauren_jobs)
-            assert reloaded.__version__ == "0.0.0+unknown"
 
-        # Leave the module in its normal, metadata-backed state for other tests.
-        importlib.reload(lauren_jobs)
+def test_scaffold_placeholders_are_gone() -> None:
+    for name in ("JobsService", "JobsConfig", "example_setting"):
+        assert not hasattr(lauren_jobs, name)
+    offenders = [
+        str(path.relative_to(ROOT))
+        for path in [*ROOT.glob("src/**/*.py"), ROOT / "README.md", ROOT / "AGENTS.md", ROOT / "CLAUDE.md"]
+        if "TODO" in path.read_text(encoding="utf-8")
+    ]
+    assert not offenders, offenders
+
+
+def test_version_is_a_string() -> None:
+    assert isinstance(lauren_jobs.__version__, str) and lauren_jobs.__version__

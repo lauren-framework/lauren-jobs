@@ -1,65 +1,105 @@
 # Quick Start
 
-This example wires the module, supplies a configuration value, and injects
-`JobsService` into an application service.
+A job, its handler, a module with an embedded worker, and one enqueue. The script is complete and
+runnable (it is executed by the test suite):
 
+<!-- quickstart -->
 ```python
-from lauren import LaurenFactory, Scope, injectable, module
-from lauren_jobs import JobsConfig, JobsModule, JobsService
+import asyncio
+from dataclasses import dataclass
+
+from lauren import LaurenFactory, injectable, module
+from lauren_jobs import (
+    JobContext,
+    JobQueue,
+    JobSucceeded,
+    JobsModule,
+    MemoryJobBackend,
+    Workers,
+    job,
+    on_job,
+)
 
 
-@injectable(scope=Scope.SINGLETON)
-class ReportService:
-    def __init__(self, jobs: JobsService) -> None:
-        self._jobs = jobs
+@job(queue="emails", max_attempts=3)
+@dataclass(frozen=True)
+class SendWelcomeEmail:
+    user_id: int
 
-    @property
-    def example_setting(self) -> str:
-        return self._jobs.config.example_setting
+
+@injectable()
+class Mailbox:
+    """Stands in for a real mailer: records what would have been sent."""
+
+    def __init__(self) -> None:
+        self.sent: list[int] = []
+        self.done = asyncio.Event()
+
+
+@injectable()
+class EmailJobs:
+    def __init__(self, mailbox: Mailbox) -> None:
+        self._mailbox = mailbox
+
+    @on_job(SendWelcomeEmail)
+    async def send_welcome(self, job: SendWelcomeEmail, ctx: JobContext) -> None:
+        self._mailbox.sent.append(job.user_id)
 
 
 @module(
-    imports=[JobsModule.for_root(JobsConfig(example_setting="reports"))],
-    providers=[ReportService],
+    imports=[
+        JobsModule.for_root(
+            backend=MemoryJobBackend(),
+            jobs=[SendWelcomeEmail],
+            embedded_workers=Workers(queues=["emails"], concurrency=2),
+        )
+    ],
+    providers=[Mailbox, EmailJobs],
 )
-class AppModule:
-    pass
+class AppModule: ...
 
 
-app = LaurenFactory.create(AppModule)
+async def main() -> None:
+    app = LaurenFactory.create(AppModule)
+    await app.startup()  # validates every job <-> handler binding and starts the workers
+    try:
+        queue = await app.container.resolve(JobQueue)
+        mailbox = await app.container.resolve(Mailbox)
+
+        async def on_succeeded(event: JobSucceeded) -> None:
+            mailbox.done.set()
+
+        app.signals.on(JobSucceeded)(on_succeeded)
+        ref = await queue.enqueue(SendWelcomeEmail(user_id=42))
+        await asyncio.wait_for(mailbox.done.wait(), timeout=30)
+        record = await queue.get(ref.id)
+        assert mailbox.sent == [42]
+        assert record is not None and record.state == "succeeded"
+        print("welcome email job", record.state)
+    finally:
+        await app.shutdown()
+
+
+asyncio.run(main())
 ```
 
-What happened:
+## What happened
 
-1. `JobsModule.for_root(config)` returns a `@module` that provides the
-   `JobsConfig` value, provides `JobsService`, and exports the service.
-2. Importing that module makes both providers visible to `ReportService`, so
-   Lauren resolves the `JobsService` constructor argument.
-3. `JobsService` is a singleton whose `.config` property is read-only.
+1. `@job(...)` marked `SendWelcomeEmail` as a job and attached its options. The payload is plain
+   data.
+2. `@on_job(SendWelcomeEmail)` marked `EmailJobs.send_welcome` as its handler. `EmailJobs` is an
+   ordinary provider, so `Mailbox` is constructor-injected.
+3. `JobsModule.for_root(jobs=[...])` is the explicit allow-list. `app.startup()` checked that each
+   listed job has exactly one handler with a valid signature and a decodable payload type.
+4. `embedded_workers=Workers(...)` started a worker inside this process as a hosted service.
+5. `queue.enqueue(...)` stored the job; the worker leased it, ran the handler in a fresh DI scope
+   and marked it `succeeded`.
 
-## Testing
+`MemoryJobBackend` is not durable: a restart loses its jobs. It is the default for development and
+single-process apps. A durable backend is planned for 0.2.0.
 
-`JobsModule.for_testing()` returns the same wiring with default configuration,
-so tests do not depend on production settings:
+## What's next
 
-```python
-from lauren import module
-from lauren_jobs import JobsModule
-
-
-@module(imports=[JobsModule.for_testing()])
-class TestAppModule:
-    pass
-```
-
-## Current status
-
-!!! warning "No execution engine yet"
-    The module, service and configuration work today. Enqueueing jobs, retries,
-    leases, schedules and pluggable backends are planned and are not implemented.
-    Do not rely on them in production code.
-
-## Next steps
-
-- [Usage Guide](../guides/quickstart.md) — configuration, injection and testing
-- [API Reference](../reference/index.md) — signatures and docstrings
+- [Defining jobs](../guides/defining-jobs.md)
+- [Workers](../guides/workers.md)
+- [Testing](../guides/testing.md)

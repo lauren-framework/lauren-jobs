@@ -32,7 +32,7 @@ COVERAGE_ARGS = [
     "--cov-branch",
     # Duplicated from [tool.coverage.report] fail_under on purpose: a bare `pytest`
     # run has to enforce the same floor as the sessions, not a laxer default.
-    "--cov-fail-under=81",
+    "--cov-fail-under=95",
     "--cov-report=term-missing:skip-covered",
     "--cov-report=xml",
     "--cov-report=html",

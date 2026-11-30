@@ -1,26 +1,19 @@
 # Getting Started
 
-`lauren-jobs` adds one module import to a Lauren application. That module
-provides a `JobsConfig` value and an injectable `JobsService`, so application
-code depends on the service interface instead of constructing it.
-
-!!! note "Scaffold status"
-    The package currently implements module wiring, the service and the
-    configuration dataclass. The job execution model (retries, leases,
-    schedules and backends) is planned; it is not available yet.
+`lauren-jobs` defers work that must survive a restart, be retried or run later. Use it instead of
+`BackgroundTasks` (which runs after the response, in the request's own task, and is lost if the
+process dies) when losing the work would hurt.
 
 ## What you'll learn
 
 - How to install `lauren-jobs`
-- How to wire the module into a Lauren application
-- How to configure and inject `JobsService`
-- Where to go next
+- How to define a job, handle it with DI and enqueue it
+- How to run workers and test them
 
 ## Prerequisites
 
-- Python 3.11 or newer
-- A Lauren application (`pip install lauren`)
-- `lauren-jobs` installed in the same environment
+- Python 3.11+
+- A Lauren application (`pip install lauren`, version 1.13.0 or newer)
 
 ## Next steps
 

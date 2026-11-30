@@ -11,7 +11,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "lauren-jobs"
 dynamic = ["version"]
-description = "A typed, dependency-injection-native scaffold for integrating background-job services with the Lauren framework"
+description = "Durable background jobs for the Lauren framework with typed payloads, DI-aware handlers, retries, leases, schedules, and pluggable backends"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -49,11 +49,14 @@ dev = [
     "mkdocs>=1.6",
     "mkdocs-material>=9.5",
     "mkdocstrings[python]>=0.27",
+    "msgspec>=0.18",
     "nox>=2025.2.9",
     "prek>=0.5.3",
+    "pydantic>=2.0",
     "pymdown-extensions>=10.7",
     "pytest>=8.3",
     "pytest-asyncio>=0.23",
+    "pytest-benchmark>=4.0",
     "pytest-cov>=6.0",
     "ruff>=0.11",
     "setuptools-scm>=8.0",
@@ -127,10 +130,8 @@ source = ["lauren_jobs"]
 relative_files = true
 
 [tool.coverage.report]
-# The requirement is strictly more than 80 percent at precision = 1, so 80.1 passes
-# but 80.0 does not; 81 is the roundest floor that states that intent unambiguously.
-fail_under = 81
-precision = 1
+# The suite's existing policy requires at least 95% branch coverage.
+fail_under = 95
 show_missing = true
 skip_covered = true
 exclude_also = [

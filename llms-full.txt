@@ -1,61 +1,348 @@
 # lauren-jobs — complete reference
 
-## JobsModule
-
-```python
-class JobsModule
-```
-
-Module factory for lauren-jobs.  Call `.for_root(config)` and place the
-result in `imports=[]` of your root `@module`.
-
-### `JobsModule.for_root`
-
-```python
-@classmethod
-def for_root(cls, config: JobsConfig | None = None) -> type
-```
-
-Returns a wired `@module` instance.  Exports `JobsService`.
-
-### `JobsModule.for_testing`
-
-```python
-@classmethod
-def for_testing(cls) -> type
-```
-
-Returns a module wired with safe test defaults (no external calls).
+Package `lauren_jobs` 0.1.0. Requires `lauren>=1.13.0`, `anyio>=4`. Everything below is importable
+from `lauren_jobs` unless a module is named. Delivery is **at-least-once**.
 
 ---
 
-## JobsService
+## Defining jobs
+
+### `job`
 
 ```python
-@injectable(scope=Scope.SINGLETON)
-class JobsService
+def job(*, name=None, queue=None, max_attempts=3, backoff=None, timeout=None, unique=None,
+        priority=0, retry_on=(Exception,), discard_on=(), lease=None) -> Callable[[C], C]
 ```
 
-`JobsService` exposes the `JobsConfig` instance it was constructed with through its read-only `.config` property. Job execution, persistence, retries, and schedules are not implemented in this scaffold.
+Class decorator for a payload class (dataclass, `TypedDict`, `NamedTuple`, `msgspec.Struct`, pydantic
+model). Attaches a `JobMeta` to the class's own `__dict__["__lauren_job__"]` and returns the class
+unchanged. Must be called with parentheses. `name` pins the wire name (default `module.QualName`); `queue`
+defaults to the module's `default_queue`; `max_attempts` counts deliveries; `timeout` and `lease` are seconds
+or `timedelta`; `retry_on` / `discard_on` are exception classes. A subclass of a job payload is not a job
+unless decorated again. Bad options raise `DecoratorUsageError`.
 
-Inject via constructor::
+### `JobMeta`
 
-    def __init__(self, svc: JobsService) -> None:
-        self.svc = svc
+Frozen dataclass of everything `@job` recorded: `name`, `queue`, `max_attempts`, `backoff`, `timeout`,
+`unique`, `priority`, `retry_on`, `discard_on`, `lease`.
+
+### `on_job`
+
+```python
+def on_job(job_type: type) -> Callable[[F], F]
+```
+
+Marks a method of an `@injectable` class as the handler of `job_type`. Signature rules (checked at
+startup): `(self, job: JobType)` or `(self, job: JobType, ctx: JobContext)`; sync (run on a worker thread) or
+async; exactly one handler per job type. Must be called with the job class.
+
+### `OnJobMeta`
+
+Frozen dataclass attached to a handler method: `job_type`.
+
+### `Unique`
+
+```python
+Unique(key: Callable[[Any], str], ttl: timedelta, on_conflict: Literal["ignore", "reject"] = "ignore")
+```
+
+De-duplication policy for `@job(unique=...)`. Validated and the key is recorded on the envelope, but
+**not enforced in 0.1.0** (duplicates are not suppressed; startup logs a warning). Enforcement ships with
+the Redis backend in 0.2.0.
+
+### `Backoff`
+
+```python
+Backoff.exponential(initial=1.0, factor=2.0, max=300.0, jitter=0.1)
+Backoff.fixed(delay=30.0, jitter=0.0)
+backoff.delay(attempt: int, rng: random.Random | None = None) -> float
+```
+
+Frozen dataclass (`kind`, `initial`, `factor`, `max`, `jitter`). `delay(n)` is the wait after attempt `n`
+(1-based) failed: `initial * factor ** (n - 1)` capped at `max`, spread by `jitter` (a fraction), never above `max`.
+
+### `JobContext`
+
+Second, optional handler parameter. Properties: `job_id`, `name`, `queue`, `attempt` (1-based),
+`max_attempts`, `enqueued_at`, `request_id`, `traceparent`, `cancelled` (cooperative flag set by
+`JobQueue.cancel`, a lost lease or a timeout). `await ctx.heartbeat()` extends the lease now.
+
+### `RetryJob`
+
+`raise RetryJob(message="", *, after=None)` — retry, optionally after `after` (`timedelta` or seconds)
+instead of the backoff. The attempt still counts; at `max_attempts` the job goes dead.
+
+### `DiscardJob`
+
+`raise DiscardJob(reason="discarded")` — the job goes dead at once, no retry.
+
+### `JobTimeoutError`
+
+Recorded when a handler exceeds the job's `timeout`; retried like any failure (error code `timeout`).
 
 ---
 
-## JobsConfig
+## Enqueueing and inspecting
+
+### `JobQueue`
+
+Singleton injectable (exported by `JobsModule`).
 
 ```python
-@dataclass
-class JobsConfig
+await queue.enqueue(payload, *, job=None, delay=None, run_at=None, priority=None, queue=None,
+                    unique_key=None, request_id=None, traceparent=None) -> JobRef
+await queue.enqueue_many(payloads, *, job=None, delay=None, run_at=None, priority=None, queue=None,
+                         unique_keys=None, request_id=None, traceparent=None) -> list[JobRef]
+await queue.get(job_id) -> JobRecord | None
+await queue.cancel(job_id) -> bool
 ```
 
-Configuration for `JobsService`.
+`type(payload)` selects the job; pass `job=` for `TypedDict` payloads. `delay` and `run_at` (aware datetime)
+are mutually exclusive. An unregistered payload type raises `TypeError`; bad `delay` / `run_at` raise
+`ValueError`. `cancel` cancels `scheduled` / `queued` jobs and flags `running` ones (`ctx.cancelled`).
 
-### Fields
+### `JobRef`
 
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `example_setting` | `str` | `"default"` | Placeholder value used to demonstrate configuration pass-through to the service |
+Frozen dataclass returned by `enqueue`: `id`, `name`, `queue`, `state`.
+
+### `JobRecord`
+
+Frozen dataclass: `id`, `name`, `queue`, `state`, `attempt`, `max_attempts`, `priority`, `enqueued_at`,
+`run_at`, `started_at`, `finished_at`, `last_error`, `worker_id`, `lease_expires_at`, `cancel_requested`,
+`payload_json`, `result`, `request_id`, `traceparent`, `payload` (decoded when the type is known).
+
+### `JobState`
+
+`StrEnum`: `scheduled`, `queued`, `running`, `succeeded`, `dead`, `cancelled`; `.terminal` property.
+A failed attempt that will retry goes back to `scheduled` with `last_error` set.
+
+### `JobError`
+
+Frozen dataclass: `code`, `type`, `message`, `traceback`, `at`.
+
+### `JobErrorCode`
+
+String constants: `EXCEPTION`, `TIMEOUT`, `PAYLOAD_INVALID`, `UNKNOWN_JOB`, `DISCARDED`, `RETRY_REQUESTED`,
+`LEASE_EXPIRED`.
+
+### `JobRegistry`
+
+Immutable allow-list of the `jobs=[...]` types: `meta_for(type)`, `queue_for(type)`, `type_for(name)`,
+`names`, `queues`, `default_queue`, iteration, `in`, `len`. Exported by `JobsModule`.
+
+---
+
+## Module wiring
+
+### `JobsModule`
+
+```python
+JobsModule.for_root(*, backend=None, jobs=(), embedded_workers=None, default_queue="default",
+                    lease=60.0, poll_interval=1.0, clock=None, request_context=None, commands=True) -> type
+JobsModule.for_root_async(*, backend_factory, injects=(), imports=(), jobs=(), embedded_workers=None,
+                          default_queue="default", lease=60.0, poll_interval=1.0, clock=None,
+                          request_context=None, commands=True) -> type
+JobsModule.for_testing(*, jobs=(), clock=None, mode="collect", default_queue="default") -> type
+```
+
+Returns a `@module` class for `imports=[...]`; import it once per app. Exports `JobQueue`, `JobRegistry`,
+`JobBackend`. `for_root` defaults to a fresh `MemoryJobBackend`. `for_root_async` builds the backend with a
+sync or async factory through DI (`injects` tokens passed positionally; `imports` makes them visible).
+`for_testing` uses an `InlineJobBackend` and a `ManualClock` and registers `JobsTester`. Option errors raise
+`StartupError` with `detail["reason"]` in the `jobs_*` family: `jobs_unregistered_type`, `jobs_duplicate_name`,
+`jobs_missing_handler`, `jobs_ambiguous_handler`, `jobs_bad_handler_signature`, `jobs_bad_payload`,
+`jobs_bad_schedule` (reserved), `jobs_config`.
+
+### `JobsSettings`
+
+Frozen dataclass of the resolved module options: `default_queue`, `lease`, `poll_interval`, `clock`,
+`request_context`, `embedded_workers`.
+
+### `Workers`
+
+```python
+Workers(queues=None, concurrency=2, lease=None, poll_interval=1.0, drain_timeout=30.0,
+        stop_when_empty=False, thread_limit=None)
+```
+
+Frozen dataclass. `queues`: list of names or `{name: weight}` (`None` = every job queue).
+
+### `validate_jobs`
+
+```python
+validate_jobs(app: LaurenApp) -> JobTable
+```
+
+Runs the job <-> handler validation on a built, not yet started app (fail fast after
+`LaurenFactory.create`). `app.startup()` runs it too.
+
+### `attach_signals`
+
+```python
+attach_signals(bus: SignalBus) -> None
+```
+
+`import lauren_jobs` registers the runtime-attaching listener on lauren's default signal bus. An app built with
+`LaurenFactory.create(signals=my_bus)` needs `attach_signals(my_bus)` first, otherwise `JobsRuntime` reports
+"not attached to an app".
+
+---
+
+## Runtime and workers
+
+### `JobsRuntime`
+
+Per-app singleton owning the backend, the compiled table and the worker plumbing: `settings`, `registry`,
+`backend`, `table`, `app`, `drain()`, `worker_options(...)`, `new_supervisor(options)`, `serve(options, until=...)`,
+`dead_jobs()`, `retry_dead()`, `stats()`. Used by commands and test helpers.
+
+### `JobTable`
+
+`name -> JobBinding` table compiled at startup: `get(name)`, `bindings`, `queues`, `len`, `in`.
+
+### `JobBinding`
+
+Frozen dataclass: `name`, `job_type`, `meta`, `queue`, `token`, `method_name`, `wants_ctx`, `is_async`, `decode`,
+`handler_label`.
+
+### `WorkerOptions`
+
+Frozen dataclass of resolved worker settings: `queues` (pairs of name and weight), `concurrency`, `lease`,
+`poll_interval`, `drain_timeout`, `stop_when_empty`, `thread_limit`.
+
+### `WorkerSupervisor`
+
+One worker: `await run() -> WorkerReport`, `request_stop()`, `wake()`, `worker_id`, `running`, `stopping`.
+Heartbeats every `lease / 3`; on stop it waits up to `drain_timeout` then releases remaining leases.
+
+### `WorkerReport`
+
+`processed`, `released` counts.
+
+---
+
+## Backends
+
+### `JobBackend`
+
+Runtime-checkable `Protocol`: attributes `name`, `shared`, `supports_workers`; methods `push`, `fetch`,
+`heartbeat`, `complete`, `fail`, `release`, `cancel`, `get`, `promote_scheduled`, `dead`, `requeue_dead`,
+`stats`. Calls on a leased job are fenced by `worker_id` and `attempt`. Prove a new backend with
+`lauren_jobs.testing.run_backend_contract`.
+
+### `JobEnvelope`
+
+Frozen dataclass stored by backends: `id`, `name`, `queue`, `payload` (JSON bytes), `enqueued_at`,
+`max_attempts`, `priority`, `run_at`, `attempt`, `unique_key`, `request_id`, `traceparent`, `lease`, `v`;
+`to_wire()` / `from_wire()` JSON `{v, id, name, payload, meta{...}}`.
+
+### `HeartbeatResult`
+
+`cancel_requested` and `lost` sets of job ids returned by `JobBackend.heartbeat`.
+
+### `MemoryJobBackend`
+
+```python
+MemoryJobBackend(*, clock=None, max_finished=10_000)
+```
+
+Thread-safe in-process backend with delays, retries and leases. Not durable and not shared:
+`python -m lauren_jobs work` refuses it unless `--allow-private-backend`.
+
+### `InlineJobBackend`
+
+```python
+InlineJobBackend(*, mode="collect", clock=None, max_finished=10_000)
+```
+
+Memory backend for tests; `mode="immediate"` runs jobs inside `enqueue`. `supports_workers` is `False`;
+`history` keeps every pushed envelope.
+
+---
+
+## Signals
+
+All subclass `lauren.signals.LifecycleEvent`; listen with `app.signals.on(JobFailed)`. Distinct from
+`lauren.scheduling.JobStarted` / `JobFailed`.
+
+### `JobEvent`
+
+Base: `job_id`, `name`, `queue`, `request_id`, `traceparent`.
+
+### `JobEnqueued`
+
+`run_at`. Emitted in the enqueuing process.
+
+### `JobStarted`
+
+`attempt`, `max_attempts`.
+
+### `JobSucceeded`
+
+`attempt`, `duration_s`.
+
+### `JobFailed`
+
+`attempt`, `max_attempts`, `will_retry`, `retry_at`, `error`, `duration_s`.
+
+### `JobDead`
+
+`attempt`, `reason` (`exhausted`, `discarded`, `not_retryable`, `payload_invalid`, `unknown_job`), `error`.
+
+### `JobCancelled`
+
+`attempt`.
+
+---
+
+## Request-context seam
+
+### `RequestContextAdapter`
+
+Protocol: `capture() -> RequestMeta` (at enqueue) and `activate(meta) -> ContextManager` (around each
+execution). Pass to `JobsModule.for_root(request_context=...)`.
+
+### `RequestMeta`
+
+`request_id`, `traceparent`.
+
+### `NullRequestContextAdapter`
+
+Default; captures and activates nothing. Core 1.13 has no request-context API, so `request_id` /
+`traceparent` are only set when passed to `enqueue(...)`.
+
+---
+
+## `lauren_jobs.testing`
+
+### `JobsTester`
+
+Resolved with `await app.container.resolve(JobsTester)` when the app imports `JobsModule.for_testing()`.
+`enqueued` (decoded payloads), `dead`, `succeeded`, `pending`, `await drain()`, `await run_scheduled(now=None)`,
+`await fast_forward()`, `await get(id)`, `clock` (`ManualClock`).
+
+### `run_backend_contract`
+
+```python
+await run_backend_contract(make_backend, *, now, advance=None, lease=30.0, checks=None)
+```
+
+Shared contract suite for any `JobBackend`; `BACKEND_CONTRACT_CHECKS` lists the check names.
+
+---
+
+## Command line
+
+`python -m lauren_jobs work TARGET [--queues a,b] [-c N] [--drain-timeout S] [--lease S] [--stop-when-empty]
+[--allow-private-backend]`. Commands (via `python -m lauren exec TARGET ...`): `jobs:work`, `jobs:status
+[--queue]`, `jobs:dead [--name] [--limit]`, `jobs:retry-dead [--name | --id ID ...]`, `jobs:cancel ID`.
+
+## Common errors
+
+| Error | Cause | Fix |
+|---|---|---|
+| `StartupError` `jobs_missing_handler` | Listed job has no visible `@on_job` | Add the handler to a provider in a visible module |
+| `StartupError` `jobs_bad_handler_signature` | Handler parameters wrong | `(self, job: T[, ctx: JobContext])` |
+| `StartupError` `jobs_unregistered_type` | Type in `jobs=[...]` lacks its own `@job` | Decorate it (subclasses must be decorated again) |
+| `TypeError` from `enqueue` | Payload type not registered | Add it to `jobs=[...]` |
+| "JobsRuntime is not attached" | Custom `SignalBus` | Call `attach_signals(bus)` before `create` |

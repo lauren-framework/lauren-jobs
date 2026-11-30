@@ -1,26 +1,51 @@
 # lauren-jobs
 
-> A typed, dependency-injection-native scaffold for integrating background-job services with the Lauren framework.
+> Durable background jobs for the Lauren web framework: typed payloads, DI-aware handlers, retries with backoff, timeouts, dead letters, leases and pluggable backends.
 
-lauren-jobs provides a module factory, an injectable singleton service, and a configuration dataclass for the [Lauren web framework](https://github.com/lauren-framework/lauren-framework). The current scaffold exposes configuration through `JobsService`; job execution, persistence, retries, and scheduling are not implemented yet.
+lauren-jobs (0.1.0) is a companion package for [Lauren](https://github.com/lauren-framework/lauren-framework)
+(`lauren>=1.13.0`). A payload is plain data marked with `@job(...)`; its handler is an
+`@on_job(PayloadType)` method on an ordinary `@injectable` provider (constructor DI). Application
+code enqueues through the injectable `JobQueue`. Workers run inside the web process
+(`embedded_workers=Workers(...)`) or as a separate process (`python -m lauren_jobs work pkg.mod:AppModule`
+or the `jobs:work` command), reusing the same application module. Each execution gets a fresh unit-of-work
+DI scope. **Delivery is at-least-once: handlers must be idempotent.**
 
 ## Quick start
 
-The package is not published to PyPI yet. From a checkout, install the development environment with `uv sync --group dev`, then use the module in a Lauren application:
+    pip install lauren-jobs
 
-    from lauren_jobs import JobsConfig, JobsModule
-    from lauren import LaurenFactory, module
+    @job(queue="emails", max_attempts=3)
+    @dataclass(frozen=True)
+    class SendWelcomeEmail:
+        user_id: int
 
-    @module(imports=[JobsModule.for_root(JobsConfig(example_setting="custom"))])
-    class AppModule: pass
+    @injectable()
+    class EmailJobs:
+        @on_job(SendWelcomeEmail)
+        async def send(self, job: SendWelcomeEmail, ctx: JobContext) -> None: ...
 
-    app = LaurenFactory.create(AppModule)
+    @module(imports=[JobsModule.for_root(jobs=[SendWelcomeEmail])], providers=[EmailJobs])
+    class AppModule: ...
+
+    await queue.enqueue(SendWelcomeEmail(user_id=1), delay=timedelta(seconds=30))
 
 ## Key symbols
 
-- `JobsModule` — module factory, call `.for_root(config)` or `.for_testing()`
-- `JobsService` — injectable singleton that exposes its `JobsConfig`; job execution is not implemented yet
-- `JobsConfig` — configuration dataclass
+- `job`, `on_job`, `JobMeta`, `OnJobMeta`, `Unique`, `Backoff` — define jobs and handlers
+- `JobContext` — attempt, ids, `heartbeat()`, cooperative `cancelled`
+- `RetryJob`, `DiscardJob`, `JobTimeoutError` — control flow from handlers
+- `JobQueue`, `JobRef`, `JobRecord`, `JobState`, `JobError`, `JobErrorCode`, `JobRegistry` — enqueue and inspect
+- `JobsModule` (`for_root`, `for_root_async`, `for_testing`), `JobsSettings`, `Workers`, `validate_jobs`, `attach_signals`
+- `JobsRuntime`, `JobTable`, `JobBinding`, `WorkerOptions`, `WorkerSupervisor`, `WorkerReport` — runtime and workers
+- `JobBackend`, `JobEnvelope`, `HeartbeatResult`, `MemoryJobBackend`, `InlineJobBackend` — backends
+- `JobEnqueued`, `JobStarted`, `JobSucceeded`, `JobFailed`, `JobDead`, `JobCancelled`, `JobEvent` — signals
+- `RequestContextAdapter`, `RequestMeta`, `NullRequestContextAdapter` — request-context seam (no-op today)
+- `lauren_jobs.testing`: `JobsTester`, `run_backend_contract`, `BACKEND_CONTRACT_CHECKS`
+
+## Not in 0.1.0
+
+Redis and Postgres backends, enforced `unique=`, recurring `Schedule`, `keep_results` / `wait()`,
+`JobsAdminModule`, payload versioning, request-context propagation (the adapter is a no-op).
 
 ## Links
 

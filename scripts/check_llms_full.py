@@ -11,25 +11,38 @@ Exit codes:
 
 from __future__ import annotations
 
-import importlib
+import ast
 import pathlib
 import sys
 
 
+def _public_names(init: pathlib.Path) -> set[str]:
+    """``__all__`` read statically, so the check needs neither lauren nor an install."""
+    tree = ast.parse(init.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets
+        ):
+            return {
+                el.value
+                for el in getattr(node.value, "elts", [])
+                if isinstance(el, ast.Constant) and isinstance(el.value, str)
+            }
+    return set()
+
+
 def main(argv: list[str]) -> int:
+    source_dir = pathlib.Path(__file__).parent.parent
     try:
-        pkg = importlib.import_module("lauren_jobs")
-    except ImportError as exc:
-        print(f"ERROR: cannot import lauren_jobs: {exc}", file=sys.stderr)
-        print("Install the package first: pip install -e .", file=sys.stderr)
+        public = _public_names(source_dir / "src" / "lauren_jobs" / "__init__.py")
+    except (OSError, SyntaxError) as exc:
+        print(f"ERROR: cannot read lauren_jobs.__all__: {exc}", file=sys.stderr)
         return 2
 
-    public = set(getattr(pkg, "__all__", ()) or ())
     if not public:
         print("ERROR: lauren_jobs.__all__ is empty or missing", file=sys.stderr)
         return 2
 
-    source_dir = pathlib.Path(__file__).parent.parent
     # Try src/<module>/llms-full.txt first, then repo root
     candidates = [
         source_dir / "src" / "lauren_jobs" / "llms-full.txt",

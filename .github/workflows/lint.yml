@@ -1,6 +1,5 @@
 name: lint
 
-# Reusable for the same reason as tests.yml: release.yml re-runs these gates on the tag.
 on:
   push:
     branches: ["main"]
@@ -23,7 +22,6 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
           enable-cache: true
-      # The ruff flags live in the nox session, so local runs, hooks and CI cannot drift.
       - name: Run the lint session
         run: uv run --frozen nox -s lint
 
@@ -46,8 +44,6 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
           enable-cache: true
-      # Runs the git hooks themselves over the whole tree, so a hook nobody runs locally
-      # still gets enforced here.
       - name: Run the prek session
         run: uv run --frozen nox -s prek
 
@@ -59,6 +55,5 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
           enable-cache: true
-      # --strict promotes a broken cross-reference or missing page to a build failure.
       - name: Build the documentation
         run: uv run --frozen nox -s docs

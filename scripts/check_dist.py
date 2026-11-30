@@ -45,7 +45,9 @@ REQUIRED_SDIST_ENTRIES = frozenset(
 )
 # Workspace-local caches and outputs. They are excluded from every tool, but a glob
 # in the sdist include list is not a tool, so they need an explicit guard as well.
-FORBIDDEN_SDIST_DIRS = frozenset({".cache", ".nox", ".venv", "dist", "htmlcov", "site"})
+FORBIDDEN_SDIST_DIRS = frozenset(
+    {".agenthicc", ".cache", ".nox", ".venv", "dist", "htmlcov", "site"}
+)
 
 
 def _second_level(names: list[str]) -> set[str]:

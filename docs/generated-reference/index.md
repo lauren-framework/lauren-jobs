@@ -1,83 +1,120 @@
 # lauren-jobs API Reference
 
-The complete public surface of `lauren_jobs`. This page is generated from the installed package by `scripts/generate_api_docs.py`; edit the source docstrings, not this file.
+Complete API reference for `lauren_jobs`.
 
-## `JobsModule`
+## Defining jobs
 
-```python
-class JobsModule:
-```
 
-Companion module for lauren-jobs.
+<!-- could not import lauren_jobs.job -->
 
-Usage:
+<!-- could not import lauren_jobs.on_job -->
 
-```python
-@module(imports=[JobsModule.for_root()])
-class AppModule:
-    pass
-```
+<!-- could not import lauren_jobs.JobMeta -->
 
-### `for_root`
+<!-- could not import lauren_jobs.OnJobMeta -->
 
-```python
-@classmethod
-def for_root(cls, config: JobsConfig | None = None) -> type:
-```
+<!-- could not import lauren_jobs.Unique -->
 
-Return a fully-wired `@module` ready for `imports=[]`.
+<!-- could not import lauren_jobs.Backoff -->
 
-- `config` — Configuration instance. Uses defaults when `None`.
+<!-- could not import lauren_jobs.JobContext -->
 
-### `for_testing`
+## Control flow
 
-```python
-@classmethod
-def for_testing(cls) -> type:
-```
 
-Return a module wired with safe test defaults (no external calls).
+<!-- could not import lauren_jobs.RetryJob -->
 
-Usage:
+<!-- could not import lauren_jobs.DiscardJob -->
 
-```python
-@module(imports=[JobsModule.for_testing()])
-class TestAppModule:
-    pass
-```
+<!-- could not import lauren_jobs.JobTimeoutError -->
 
-## `JobsService`
+## Enqueueing and inspecting
 
-```python
-class JobsService:
-```
 
-Injectable singleton that owns the job configuration.
+<!-- could not import lauren_jobs.JobQueue -->
 
-Inject it via the constructor: `def __init__(self, svc: JobsService)`. The execution model (enqueue, leases, retries, schedules) is added here as the package grows; today the service exposes the configuration it was constructed with so callers and tests can inspect it.
+<!-- could not import lauren_jobs.JobRef -->
 
-### `config`
+<!-- could not import lauren_jobs.JobRecord -->
 
-```python
-@property
-def config(self) -> JobsConfig:
-```
+<!-- could not import lauren_jobs.JobState -->
 
-The configuration this service was constructed with.
+<!-- could not import lauren_jobs.JobError -->
 
-## `JobsConfig`
+<!-- could not import lauren_jobs.JobErrorCode -->
 
-```python
-@dataclass
-class JobsConfig:
-```
+<!-- could not import lauren_jobs.JobRegistry -->
 
-Configuration for `JobsService`.
+## Module wiring
 
-The fields are intentionally small: this is the package scaffold, and the job model (retries, leases, schedules, backends) is added as the service grows. Keep the dataclass plain — it is a wire type and must not depend on the DI container.
 
-### `example_setting`
+<!-- could not import lauren_jobs.JobsModule -->
 
-```python
-example_setting: str = "default"
-```
+<!-- could not import lauren_jobs.JobsSettings -->
+
+<!-- could not import lauren_jobs.Workers -->
+
+<!-- could not import lauren_jobs.validate_jobs -->
+
+<!-- could not import lauren_jobs.attach_signals -->
+
+## Runtime and workers
+
+
+<!-- could not import lauren_jobs.JobsRuntime -->
+
+<!-- could not import lauren_jobs.JobTable -->
+
+<!-- could not import lauren_jobs.JobBinding -->
+
+<!-- could not import lauren_jobs.WorkerOptions -->
+
+<!-- could not import lauren_jobs.WorkerSupervisor -->
+
+<!-- could not import lauren_jobs.WorkerReport -->
+
+## Backends
+
+
+<!-- could not import lauren_jobs.JobBackend -->
+
+<!-- could not import lauren_jobs.JobEnvelope -->
+
+<!-- could not import lauren_jobs.HeartbeatResult -->
+
+<!-- could not import lauren_jobs.MemoryJobBackend -->
+
+<!-- could not import lauren_jobs.InlineJobBackend -->
+
+## Signals
+
+
+<!-- could not import lauren_jobs.JobEvent -->
+
+<!-- could not import lauren_jobs.JobEnqueued -->
+
+<!-- could not import lauren_jobs.JobStarted -->
+
+<!-- could not import lauren_jobs.JobSucceeded -->
+
+<!-- could not import lauren_jobs.JobFailed -->
+
+<!-- could not import lauren_jobs.JobDead -->
+
+<!-- could not import lauren_jobs.JobCancelled -->
+
+## Request-context seam
+
+
+<!-- could not import lauren_jobs.RequestContextAdapter -->
+
+<!-- could not import lauren_jobs.RequestMeta -->
+
+<!-- could not import lauren_jobs.NullRequestContextAdapter -->
+
+## Test helpers (`lauren_jobs.testing`)
+
+
+<!-- could not import lauren_jobs.testing.JobsTester -->
+
+<!-- could not import lauren_jobs.testing.run_backend_contract -->
