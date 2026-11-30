@@ -8,17 +8,29 @@ import random
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 import anyio
 from lauren.scheduling import Clock
 
 from ._executor import JobExecutor
+from ._host import ExecutorHost
 from ._types import JobEnvelope
 
 if TYPE_CHECKING:
-    from ._runtime import JobsRuntime
     from ._settings import JobsSettings, Workers
+
+
+class WorkerHost(ExecutorHost, Protocol):
+    """What a :class:`WorkerSupervisor` reads from its runtime (the runtime satisfies it structurally)."""
+
+    @property
+    def executor(self) -> JobExecutor: ...
+
+    def register_supervisor(self, supervisor: WorkerSupervisor) -> None: ...
+
+    def unregister_supervisor(self, supervisor: WorkerSupervisor) -> None: ...
+
 
 _HEARTBEAT_DIVISOR = 3.0
 
@@ -113,7 +125,7 @@ class WorkerSupervisor:
 
     def __init__(
         self,
-        runtime: JobsRuntime,
+        runtime: WorkerHost,
         options: WorkerOptions,
         *,
         worker_id: str | None = None,

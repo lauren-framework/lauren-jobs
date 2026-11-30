@@ -35,7 +35,6 @@ class JobBackend(Protocol):
 
     async def push(self, envelopes: Sequence[JobEnvelope]) -> None:
         """Store jobs. ``run_at`` in the future => ``scheduled``, else ``queued``."""
-        ...
 
     async def fetch(
         self, queues: Sequence[str], *, limit: int, lease: float, worker_id: str
@@ -47,17 +46,14 @@ class JobBackend(Protocol):
         expired are redelivered here (or dead-lettered once ``attempt`` has
         reached ``max_attempts``). No two concurrent callers receive the same job.
         """
-        ...
 
     async def heartbeat(self, job_ids: Sequence[str], *, lease: float, worker_id: str) -> HeartbeatResult:
         """Extend the lease of running jobs ``worker_id`` holds."""
-        ...
 
     async def complete(
         self, job_id: str, *, worker_id: str, attempt: int, result: bytes | None = None
     ) -> bool:
         """Mark a leased job ``succeeded``. ``False`` when the lease was lost."""
-        ...
 
     async def fail(
         self,
@@ -75,35 +71,27 @@ class JobBackend(Protocol):
         while the job ran turns either into ``cancelled``. Returns the new state,
         or ``None`` when the lease was lost.
         """
-        ...
 
     async def release(self, job_ids: Sequence[str], *, worker_id: str) -> int:
         """Hand leased jobs back (graceful shutdown): ``queued`` again, the attempt not counted."""
-        ...
 
     async def cancel(self, job_id: str) -> bool:
         """Cancel a ``scheduled`` / ``queued`` job; flag a ``running`` one (cooperative).
 
         ``False`` for an unknown or already finished job.
         """
-        ...
 
     async def get(self, job_id: str) -> JobRecord | None:
         """The job's record, or ``None`` when unknown (or already evicted)."""
-        ...
 
     async def promote_scheduled(self, now: datetime) -> int:
         """Make every ``scheduled`` job due at ``now`` ``queued``; return how many."""
-        ...
 
     async def dead(self, *, name: str | None = None, limit: int = 100) -> list[JobRecord]:
         """Dead jobs, newest first, optionally only those of job ``name``."""
-        ...
 
     async def requeue_dead(self, job_ids: Sequence[str]) -> int:
         """Move dead jobs back to ``queued`` with a fresh attempt count; return how many."""
-        ...
 
     async def stats(self, queue: str | None = None) -> Mapping[str, Mapping[str, int]]:
         """Job counts as ``{queue: {state: count}}`` (only ``queue`` when given)."""
-        ...

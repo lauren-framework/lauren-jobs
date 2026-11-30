@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 import uuid
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
@@ -23,7 +24,7 @@ def _delay_seconds(delay: timedelta | float | int) -> float:
         seconds = float(delay)
     else:
         raise TypeError(f"delay= must be a timedelta or a number of seconds, got {delay!r}")
-    if seconds < 0 or seconds != seconds or seconds == float("inf"):
+    if seconds < 0 or math.isnan(seconds) or math.isinf(seconds):
         raise ValueError(f"delay= must be a finite duration >= 0, got {delay!r}")
     return seconds
 

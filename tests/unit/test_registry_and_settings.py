@@ -194,8 +194,6 @@ async def test_wait_event_or_sleep() -> None:
 
 
 async def test_negative_delays_are_rejected_by_the_queue() -> None:
-    from lauren import LaurenFactory
-
     from lauren_jobs import JobQueue
     from tests.support import Greet, build_module, started
 
@@ -218,7 +216,6 @@ async def test_negative_delays_are_rejected_by_the_queue() -> None:
             await queue.enqueue_many([Greet("a")], unique_keys=["x", "y"])
         assert await queue.enqueue_many([]) == []
         assert (await queue.enqueue(Greet("ok"), delay=timedelta(seconds=1))).state.value == "scheduled"
-    del LaurenFactory
 
 
 def datetime_aware():  # type: ignore[no-untyped-def]

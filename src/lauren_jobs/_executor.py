@@ -13,7 +13,7 @@ import enum
 import functools
 import traceback
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import anyio
 import anyio.to_thread
@@ -22,11 +22,9 @@ from ._adapter import RequestMeta
 from ._context import JobContext
 from ._errors import DiscardJob, JobTimeoutError, RetryJob
 from ._handlers import JobBinding
+from ._host import ExecutorHost
 from ._signals import JobCancelled, JobDead, JobFailed, JobStarted, JobSucceeded
 from ._types import HeartbeatResult, JobEnvelope, JobError, JobErrorCode, JobState
-
-if TYPE_CHECKING:
-    from ._runtime import JobsRuntime
 
 _MESSAGE_LIMIT = 1000
 _TRACEBACK_LIMIT = 4000
@@ -55,7 +53,7 @@ def _traceback(exc: BaseException) -> str:
 class JobExecutor:
     """Executes leased envelopes against the runtime's table, backend and DI scopes."""
 
-    def __init__(self, runtime: JobsRuntime) -> None:
+    def __init__(self, runtime: ExecutorHost) -> None:
         self._rt = runtime
         self._running: dict[str, JobContext] = {}
 

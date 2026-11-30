@@ -33,11 +33,9 @@ class RequestContextAdapter(Protocol):
 
     def capture(self) -> RequestMeta:
         """The current request's ids (empty ``RequestMeta`` outside a request)."""
-        ...
 
     def activate(self, meta: RequestMeta) -> AbstractContextManager[None]:
         """A context manager that makes ``meta`` current while a job executes."""
-        ...
 
 
 class NullRequestContextAdapter:
