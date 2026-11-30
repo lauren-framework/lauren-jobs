@@ -1,19 +1,17 @@
 # lauren-jobs
 
-> TODO: one-sentence description of this Lauren companion package.
+> A typed, dependency-injection-native scaffold for integrating background-job services with the Lauren framework.
 
-lauren-jobs extends the [Lauren web framework](https://github.com/lauren-framework/lauren-framework)
-with TODO.  It integrates through Lauren's DI container — inject
-`JobsService` wherever `@injectable` is resolved.
+lauren-jobs provides a module factory, an injectable singleton service, and a configuration dataclass for the [Lauren web framework](https://github.com/lauren-framework/lauren-framework). The current scaffold exposes configuration through `JobsService`; job execution, persistence, retries, and scheduling are not implemented yet.
 
 ## Quick start
 
-    pip install lauren-jobs
+The package is not published to PyPI yet. From a checkout, install the development environment with `uv sync --group dev`, then use the module in a Lauren application:
 
-    from lauren_jobs import JobsModule
+    from lauren_jobs import JobsConfig, JobsModule
     from lauren import LaurenFactory, module
 
-    @module(imports=[JobsModule.for_root()])
+    @module(imports=[JobsModule.for_root(JobsConfig(example_setting="custom"))])
     class AppModule: pass
 
     app = LaurenFactory.create(AppModule)
@@ -21,7 +19,7 @@ with TODO.  It integrates through Lauren's DI container — inject
 ## Key symbols
 
 - `JobsModule` — module factory, call `.for_root(config)` or `.for_testing()`
-- `JobsService` — injectable singleton; TODO
+- `JobsService` — injectable singleton that exposes its `JobsConfig`; job execution is not implemented yet
 - `JobsConfig` — configuration dataclass
 
 ## Links

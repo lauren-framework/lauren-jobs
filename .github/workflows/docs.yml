@@ -2,56 +2,64 @@ name: docs
 
 on:
   push:
-    branches: [main]
+    branches: ["main"]
   pull_request:
-    branches: [main]
     paths:
       - "docs/**"
       - "mkdocs.yml"
-      - "docs-requirements.txt"
+      - "scripts/generate_api_docs.py"
+      - "src/lauren_jobs/**"
       - "README.md"
       - "CHANGELOG.md"
-      - "src/lauren_jobs/**"
       - ".github/workflows/docs.yml"
       - "noxfile.py"
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: docs-${{ github.ref }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
 jobs:
-  build:
-    name: Build docs (strict)
+  docs:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - name: Install uv
-        run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
-          python-version: "3.12"
-      - run: pip install nox
-      - name: Re-generate plain-Markdown API reference
-        run: |
-          pip install griffe
-          python scripts/generate_api_docs.py
-      - name: Build site
-        run: nox -s docs
-      - uses: actions/upload-artifact@v4
+          enable-cache: true
+      # The docs session regenerates the API reference and runs `mkdocs build --strict`,
+      # so a broken cross-reference fails here instead of on the deployed site.
+      - name: Build the documentation
+        run: uv run --frozen nox -s docs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: site
           path: site/
+          if-no-files-found: error
           retention-days: 14
+      # Keep the Pages artifact separate from the downloadable CI artifact.
       - name: Upload Pages artifact
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa  # v3
         with:
           path: site/
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e  # v4

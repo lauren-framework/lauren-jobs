@@ -12,7 +12,7 @@ npx skills add lauren-framework/lauren-jobs
 
 | Skill | Description |
 |---|---|
-| [`using-lauren_jobs/`](using-lauren_jobs/SKILL.md) | Wire `lauren-jobs` into a Lauren app and inject the service |
+| [`using-lauren-jobs/`](using-lauren-jobs/SKILL.md) | Wire `lauren-jobs` into a Lauren app and inject the service |
 
 > Add more skill packs here as the package grows. Each pack lives in its
 > own subdirectory with a `SKILL.md` frontmatter file.

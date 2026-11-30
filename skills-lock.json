@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "skills": {
+    "using-lauren_jobs": {
+      "source": ".",
+      "sourceType": "local",
+      "computedHash": "9fddf78c7804f101259d0dfb5e651d4454b201e3befa8762812fb402d8f1b34a"
+    }
+  }
+}

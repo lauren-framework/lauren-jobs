@@ -1,6 +1,6 @@
 ---
-name: using-lauren_jobs
-description: How to add lauren-jobs to a Lauren application
+name: using-lauren-jobs
+description: Use when wiring the lauren-jobs scaffold into a Lauren application and injecting its configuration service.
 version: "1.0"
 ---
 
@@ -9,8 +9,10 @@ version: "1.0"
 ## Install
 
 ```bash
-pip install lauren-jobs
+uv sync --group dev
 ```
+
+The package is not published yet; for a checkout use `uv add --editable ../lauren-jobs`.
 
 ## Wire into a Lauren module
 
@@ -18,15 +20,15 @@ pip install lauren-jobs
 from lauren import LaurenFactory, module
 from lauren_jobs import JobsModule, JobsConfig
 
+
 @module(
     imports=[
-        JobsModule.for_root(JobsConfig(
-            # TODO: fill in config fields
-        )),
+        JobsModule.for_root(JobsConfig(example_setting="custom")),
     ],
 )
 class AppModule:
     pass
+
 
 app = LaurenFactory.create(AppModule)
 ```
@@ -36,6 +38,7 @@ app = LaurenFactory.create(AppModule)
 ```python
 from lauren import injectable, Scope
 from lauren_jobs import JobsService
+
 
 @injectable(scope=Scope.SINGLETON)
 class MyService:

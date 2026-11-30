@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import cast
+
 from lauren import module, use_value
 
 from ._config import JobsConfig
@@ -27,11 +29,19 @@ class JobsModule:
         """
         cfg = config or JobsConfig()
 
-        @module(
-            providers=[
+        # lauren's `module()` annotates `providers` as `list[type]`, but its
+        # runtime accepts CustomProvider records (the result of `use_value`).
+        # The cast is the narrowest way to express that upstream gap here.
+        providers = cast(
+            "list[type]",
+            [
                 use_value(provide=JobsConfig, value=cfg),
                 JobsService,
             ],
+        )
+
+        @module(
+            providers=providers,
             exports=[JobsService],
         )
         class _JobsModule:
@@ -51,5 +61,4 @@ class JobsModule:
             class TestAppModule:
                 pass
         """
-        # TODO: override config with test-friendly defaults
         return cls.for_root(JobsConfig())

@@ -6,20 +6,18 @@ It encodes project conventions so generated patches integrate cleanly.
 ## Commands
 
 ```bash
-nox                        # lint + tests + format + build + llms_check + prek (default)
-nox -s tests_unit          # unit tests only
-nox -s tests_integration   # integration tests (installs all extras)
-nox -s tests_extras        # verify import guards per optional-dep combo
-nox -s tests_verbose       # full suite with verbose output
-nox -s coverage            # tests + coverage report
-nox -s typecheck           # mypy
-nox -s lint                # ruff check + format --check
-nox -s format              # ruff format + autofix
-nox -s prek                # run prek hook suite
-nox -s docs_serve          # live-reload docs at localhost:8000
-nox -s llms_check          # verify llms-full.txt is in sync with __all__
-nox -s build               # build wheel + sdist into dist/
-nox -s build_check         # twine check dist/
+uv run nox                  # lint + typecheck + tests + build_check + prek
+uv run nox -s tests_unit    # unit tests only
+uv run nox -s tests_integration  # integration tests
+uv run nox -s coverage     # tests + coverage report
+uv run nox -s typecheck    # ty
+uv run nox -s lint         # Ruff + public API documentation sync
+uv run nox -s format       # Ruff format + autofix
+uv run nox -s prek         # run hook suite
+uv run nox -s docs         # build docs strictly
+uv run nox -s llms_check   # verify llms-full.txt against __all__
+uv run nox -s build        # build wheel + sdist into dist/
+uv run nox -s build_check  # validate wheel + sdist
 ```
 
 ## Package layout

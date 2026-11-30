@@ -36,7 +36,7 @@ Returns a module wired with safe test defaults (no external calls).
 class JobsService
 ```
 
-TODO: describe what this service does.
+`JobsService` exposes the `JobsConfig` instance it was constructed with through its read-only `.config` property. Job execution, persistence, retries, and schedules are not implemented in this scaffold.
 
 Inject via constructor::
 
@@ -58,4 +58,4 @@ Configuration for `JobsService`.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `example_setting` | `str` | `"default"` | TODO: describe |
+| `example_setting` | `str` | `"default"` | Placeholder value used to demonstrate configuration pass-through to the service |

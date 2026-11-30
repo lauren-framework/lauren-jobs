@@ -1,57 +1,37 @@
+# Single source of truth for project metadata and every tool: ruff, ty, pytest and
+# coverage read this file, so CI and hooks never need a second config file.
+
 [build-system]
-requires = ["setuptools>=72", "setuptools-scm>=8.0"]
+# setuptools-scm is load-bearing here: the release workflow derives the version from
+# the git tag, so the backend cannot be swapped for a static-version build without
+# changing the release process. Everything else follows the standard toolchain.
+requires = ["setuptools>=77", "setuptools-scm>=8.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "lauren-jobs"
 dynamic = ["version"]
-description = "Durable background jobs for the Lauren framework: typed payloads, DI-aware handlers, retries, leases, schedules and pluggable backends"
+description = "A typed, dependency-injection-native scaffold for integrating background-job services with the Lauren framework"
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [{ name = "Lauren Contributors" }]
-keywords = ["lauren", "lauren-jobs"]
+keywords = ["lauren", "lauren-jobs", "jobs", "background-jobs"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.11",
-    "Programming Language :: Python :: 3.12",
-    "Programming Language :: Python :: 3.13",
-    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3 :: Only",
     "Typing :: Typed",
 ]
 
-# Hard dependencies that are ALWAYS installed.
-# Keep this list short — move optional backends to [project.optional-dependencies].
-# Resist adding pydantic or other heavy libraries unless every user of this
-# package truly needs them; prefer plain dataclasses for wire types.
+# Runtime requirements only. Keep this list short; optional backends belong in
+# [project.optional-dependencies], development tooling in [dependency-groups] below.
 dependencies = [
     "lauren>=1.13.0",
     "anyio>=4.0",
-]
-
-[project.optional-dependencies]
-# Add optional backend extras here, e.g.:
-#   redis   = ["redis[hiredis]>=5.0"]
-#   all     = ["lauren-jobs[redis]"]
-dev = [
-    "pytest>=8.0",
-    "pytest-asyncio>=0.23",
-    "pytest-cov>=5.0",
-    "pytest-benchmark>=4.0",
-    "ruff>=0.6",
-    "mypy>=1.10",
-    "nox>=2024.4",
-    "prek>=0.3",
-    "mkdocs>=1.6",
-    "mkdocs-material>=9.5",
-    "pymdown-extensions>=10.7",
-    "mkdocstrings[python]>=0.27",
-    "griffe>=1.0",
-    "setuptools-scm>=8.0",
-    "twine>=5.0",
 ]
 
 [project.urls]
@@ -60,62 +40,102 @@ Documentation = "https://lauren-jobs.lauren-py.dev"
 Repository    = "https://github.com/lauren-framework/lauren-jobs"
 Changelog     = "https://github.com/lauren-framework/lauren-jobs/blob/main/CHANGELOG.md"
 
+# Development tooling lives in a dependency group, not in a "dev" extra: groups are
+# never published, so end users cannot accidentally pull ruff or pytest, and
+# `uv sync` still installs them locally and in CI.
+[dependency-groups]
+dev = [
+    "griffe>=1.0",
+    "mkdocs>=1.6",
+    "mkdocs-material>=9.5",
+    "mkdocstrings[python]>=0.27",
+    "nox>=2025.2.9",
+    "prek>=0.5.3",
+    "pymdown-extensions>=10.7",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.23",
+    "pytest-cov>=6.0",
+    "ruff>=0.11",
+    "setuptools-scm>=8.0",
+    "twine>=6.0",
+    "ty>=0.0.112",
+]
+
 # ── Version derived from git tags (v1.2.3 → "1.2.3") ────────────────────────
 [tool.setuptools_scm]
 fallback_version = "0.0.0+unknown"
 version_scheme = "post-release"
 local_scheme = "dirty-tag"
 
+[tool.setuptools]
+include-package-data = true
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
-# ── Resolve lauren from the sibling directory during local development. ───────
-# Remove this section if you are not developing lauren-framework locally.
-# [tool.uv.sources]
-# lauren = { path = "../lauren-framework", editable = true }
+[tool.setuptools.package-data]
+lauren_jobs = ["py.typed"]
 
 # ── Ruff ─────────────────────────────────────────────────────────────────────
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+# .cache/ is the workspace-local uv cache (UV_CACHE_DIR=.cache/uv); it holds
+# thousands of unpacked wheels that are not project source.
+extend-exclude = [".cache"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM"]
+# Curated families only: E4/E7/E9, F and W are the safe core, I/UP/B/SIM/RUF add
+# high-value bug and modernisation rules without opinionated style families.
+select = ["E4", "E7", "E9", "F", "W", "I", "UP", "B", "SIM", "RUF"]
 ignore = [
-    "B008",   # function calls in default arg values (common in DI)
+    # Function calls in default arguments are the DI idiom this package is built on.
+    "B008",
 ]
 
-[tool.ruff.lint.per-file-ignores]
-"tests/**"   = ["S101"]
-"noxfile.py" = []
+[tool.ruff.format]
+quote-style = "double"
+docstring-code-format = true
 
-# ── Mypy ─────────────────────────────────────────────────────────────────────
-[tool.mypy]
-python_version = "3.11"
-strict = true
-ignore_missing_imports = true
+# ── ty ───────────────────────────────────────────────────────────────────────
+[tool.ty.src]
+include = ["src", "scripts", "tests"]
+# Same reason as ruff: the workspace-local uv cache must never be type-checked.
+exclude = [".cache"]
 
 # ── Pytest ───────────────────────────────────────────────────────────────────
 [tool.pytest.ini_options]
-asyncio_mode = "auto"
-addopts = "-m 'not benchmark and not eval'"
-markers = [
-    "benchmark: performance benchmarks (excluded from default run)",
-    "eval: evaluation tests requiring API keys (excluded from default run)",
-    "integration: tests that require external services",
-]
 testpaths = ["tests"]
-pythonpath = ["src", "../lauren-framework"]
+pythonpath = ["src"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+xfail_strict = true
+# Warnings are errors so deprecations surface at the commit that introduces them.
+filterwarnings = ["error"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+asyncio_default_test_loop_scope = "function"
+markers = [
+    "unit: fast, isolated tests with no I/O",
+    "integration: tests that wire components together",
+]
 
 # ── Coverage ─────────────────────────────────────────────────────────────────
 [tool.coverage.run]
-source = ["src/lauren_jobs"]
-omit = [
-    "tests/*",
-    # Add paths that require live external services:
-    # "src/lauren_jobs/_redis_backend.py",
-]
+branch = true
+# Import name, not "src/lauren_jobs": coverage maps measured files back to module
+# names, and a path here would make every source lookup miss.
+source = ["lauren_jobs"]
+relative_files = true
 
 [tool.coverage.report]
-fail_under = 80
+# The requirement is strictly more than 80 percent at precision = 1, so 80.1 passes
+# but 80.0 does not; 81 is the roundest floor that states that intent unambiguously.
+fail_under = 81
+precision = 1
 show_missing = true
+skip_covered = true
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "\\.\\.\\.",
+    "@(abc\\.)?abstractmethod",
+]

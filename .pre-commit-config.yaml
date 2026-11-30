@@ -1,65 +1,75 @@
+# Two-stage hook setup. Fast hooks (whitespace, YAML/TOML/JSON syntax, ruff) run on
+# every commit because they finish in milliseconds; slower checks (type checking, unit
+# tests) run on push because they cost seconds. A commit hook that blocks for seconds
+# trains people to reach for `--no-verify`, which disables every hook at once.
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
+
 repos:
+  # Fast, dependency-free hygiene checks. These are the only upstream hook repos kept
+  # here: they ship no project tooling, so they cannot drift from uv.lock.
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
     hooks:
-      - id: check-added-large-files
-        args: ["--maxkb=512"]
-      - id: check-case-conflict
-      - id: check-merge-conflict
-      - id: check-toml
-      - id: check-yaml
-      - id: check-json
-      - id: end-of-file-fixer
       - id: trailing-whitespace
-        exclude: \.md$
-      - id: mixed-line-ending
-        args: ["--fix=lf"]
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: ["--maxkb=1000"]
       - id: detect-private-key
 
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.15.12
-    hooks:
-      - id: ruff
-        name: ruff (lint, autofix)
-        args: ["--fix", "--exit-non-zero-on-fix"]
-        types_or: [python, pyi]
-      - id: ruff-format
-        name: ruff (format)
-        types_or: [python, pyi]
-
-  - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.13.0
-    hooks:
-      - id: mypy
-        name: mypy (lauren_jobs package)
-        files: ^src/
-        args: ["--config-file=pyproject.toml"]
-        additional_dependencies: []
-        # Add any stubs or optional extras required by mypy here, e.g.:
-        #   - "types-redis"
-
-  - repo: https://github.com/adrienverge/yamllint
-    rev: v1.35.1
-    hooks:
-      - id: yamllint
-        name: yamllint (.github/)
-        files: ^\.github/.*\.ya?ml$
-        args: ["-c=.yamllint.yaml"]
-
+  # Project tools are called through `uv run` on the system interpreter set rather than
+  # through mirrored hook repos: a mirror pins its own ruff/ty version and would silently
+  # disagree with uv.lock and with the nox sessions that CI runs.
   - repo: local
     hooks:
-      - id: llms-full-txt-sync
-        name: llms-full.txt is in sync with lauren_jobs.__all__
-        entry: python scripts/check_llms_full.py
-        language: python
-        pass_filenames: false
-        files: ^(src/lauren_jobs/.*\.py|llms-full\.txt)$
-        additional_dependencies:
-          - "-e ."
+      # Fast stage: ruff rewrites files in place, well under a second on changed files.
+      - id: ruff-check
+        name: ruff check
+        entry: uv run ruff check --fix --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      - id: ruff-format
+        name: ruff format
+        entry: uv run ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
 
-      - id: nox-list
-        name: nox sessions still parse
-        entry: bash -c 'python3 -c "import ast; ast.parse(open(\"noxfile.py\").read())" && python3 -c "import tomllib, pathlib; tomllib.loads(pathlib.Path(\"pyproject.toml\").read_text())"'
+      # The lockfile is the contract; a pyproject edit without a matching uv.lock
+      # would make every later install re-resolve to a different tree.
+      - id: uv-lock-check
+        name: uv.lock is current
+        entry: uv lock --check
         language: system
         pass_filenames: false
-        files: ^(noxfile\.py|pyproject\.toml)$
+        files: ^(pyproject\.toml|uv\.lock)$
+
+      # The public API and its machine-readable reference must move together.
+      - id: llms-full-txt-sync
+        name: llms-full.txt is in sync with lauren_jobs.__all__
+        entry: uv run python scripts/check_llms_full.py
+        language: system
+        pass_filenames: false
+        files: ^(src/lauren_jobs/.*\.py|llms-full\.txt)$
+
+      # Slow stage: these take seconds, not milliseconds, so they are pre-push only.
+      # They are deliberately whole-project (pass_filenames: false) because a type error
+      # or a test failure is rarely confined to the files that happened to change.
+      - id: ty
+        name: ty check
+        entry: uv run ty check
+        language: system
+        pass_filenames: false
+        types: [python]
+        stages: [pre-push]
+      - id: unit-tests
+        name: unit tests
+        entry: uv run pytest tests/unit -q
+        language: system
+        pass_filenames: false
+        types: [python]
+        stages: [pre-push]
