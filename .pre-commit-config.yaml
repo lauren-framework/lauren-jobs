@@ -34,9 +34,9 @@ repos:
         name: mypy (lauren_jobs package)
         files: ^src/
         args: ["--config-file=pyproject.toml"]
-        additional_dependencies: []
-        # Add any stubs or optional extras required by mypy here, e.g.:
-        #   - "types-redis"
+        additional_dependencies:
+          - "lauren>=1.13.0"
+          - "anyio>=4.0"
 
   - repo: https://github.com/adrienverge/yamllint
     rev: v1.35.1
@@ -50,12 +50,12 @@ repos:
     hooks:
       - id: llms-full-txt-sync
         name: llms-full.txt is in sync with lauren_jobs.__all__
-        entry: python scripts/check_llms_full.py
-        language: python
+        # `language: system` + a static read of `__all__`: no isolated env and no editable
+        # install (`uv pip install -e .` from prek's temp project dir is unreliable).
+        entry: python3 scripts/check_llms_full.py
+        language: system
         pass_filenames: false
         files: ^(src/lauren_jobs/.*\.py|llms-full\.txt)$
-        additional_dependencies:
-          - "-e ."
 
       - id: nox-list
         name: nox sessions still parse
