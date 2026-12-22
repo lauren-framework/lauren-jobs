@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Any, cast
 
 import pytest
 from lauren.exceptions import DecoratorUsageError
@@ -29,11 +30,19 @@ def test_metadata_is_attached_to_the_same_object() -> None:
     class Payload:
         x: int
 
-    decorated = job(queue="q", max_attempts=7, timeout=timedelta(seconds=90), priority=3, lease=45)(Payload)
+    decorated = job(queue="q", max_attempts=7, timeout=timedelta(seconds=90), priority=3, lease=45)(
+        Payload
+    )
     assert decorated is Payload
     meta = get_job_meta(Payload)
     assert isinstance(meta, JobMeta)
-    assert (meta.queue, meta.max_attempts, meta.timeout, meta.priority, meta.lease) == ("q", 7, 90.0, 3, 45.0)
+    assert (meta.queue, meta.max_attempts, meta.timeout, meta.priority, meta.lease) == (
+        "q",
+        7,
+        90.0,
+        3,
+        45.0,
+    )
     assert meta.retry_on == (Exception,) and meta.discard_on == ()
     assert isinstance(meta.backoff, Backoff)
     assert meta.name.endswith("Payload") and "<locals>" not in meta.name
@@ -46,7 +55,8 @@ def test_name_can_be_pinned() -> None:
     class Welcome:
         x: int
 
-    assert get_job_meta(Welcome).name == "welcome-email"  # type: ignore[union-attr]
+    meta = get_job_meta(Welcome)
+    assert meta is not None and meta.name == "welcome-email"
 
 
 def test_subclass_of_a_job_is_not_a_job_unless_redecorated() -> None:
@@ -62,8 +72,10 @@ def test_subclass_of_a_job_is_not_a_job_unless_redecorated() -> None:
     assert get_job_meta(Base) is not None
     assert get_job_meta(Child) is None  # strict inheritance: read from cls.__dict__ only
     assert job(name="child")(Child) is Child
-    assert get_job_meta(Child).name == "child"  # type: ignore[union-attr]
-    assert get_job_meta(Base).name == "base"  # type: ignore[union-attr]
+    child_meta = get_job_meta(Child)
+    base_meta = get_job_meta(Base)
+    assert child_meta is not None and child_meta.name == "child"
+    assert base_meta is not None and base_meta.name == "base"
 
 
 def test_get_job_meta_on_non_classes() -> None:
@@ -78,7 +90,8 @@ def test_retry_and_discard_accept_single_classes_or_tuples() -> None:
         x: int
 
     meta = get_job_meta(P)
-    assert meta.retry_on == (ValueError,) and meta.discard_on == (KeyError, TypeError)  # type: ignore[union-attr]
+    assert meta is not None
+    assert meta.retry_on == (ValueError,) and meta.discard_on == (KeyError, TypeError)
 
 
 @pytest.mark.parametrize(
@@ -108,14 +121,14 @@ def test_retry_and_discard_accept_single_classes_or_tuples() -> None:
         {"discard_on": KeyboardInterrupt},
     ],
 )
-def test_invalid_options_are_rejected_at_decoration_time(kwargs: dict[str, object]) -> None:
+def test_invalid_options_are_rejected_at_decoration_time(kwargs: dict[str, Any]) -> None:
     with pytest.raises(DecoratorUsageError):
         job(**kwargs)  # type: ignore[arg-type]
 
 
 def test_decorating_a_non_class_is_rejected() -> None:
     with pytest.raises(DecoratorUsageError):
-        job()(lambda: None)  # type: ignore[type-var]
+        job()(cast(Any, lambda: None))
 
 
 def test_unique_validates_its_arguments() -> None:
@@ -123,10 +136,10 @@ def test_unique_validates_its_arguments() -> None:
     assert ok.on_conflict == "ignore"
     assert Unique(key=str, ttl=timedelta(seconds=1), on_conflict="reject").on_conflict == "reject"
     with pytest.raises(DecoratorUsageError):
-        Unique(key="nope", ttl=timedelta(seconds=1))  # type: ignore[arg-type]
+        Unique(key=cast(Any, "nope"), ttl=timedelta(seconds=1))
     with pytest.raises(DecoratorUsageError):
         Unique(key=str, ttl=timedelta(0))
     with pytest.raises(DecoratorUsageError):
-        Unique(key=str, ttl=60)  # type: ignore[arg-type]
+        Unique(key=str, ttl=cast(Any, 60))
     with pytest.raises(DecoratorUsageError):
-        Unique(key=str, ttl=timedelta(seconds=1), on_conflict="explode")  # type: ignore[arg-type]
+        Unique(key=str, ttl=timedelta(seconds=1), on_conflict=cast(Any, "explode"))

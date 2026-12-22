@@ -62,6 +62,10 @@ them with Lauren's command runner, for example
 | `jobs:dead [--name N] [--limit N]` | List dead jobs, newest first, with the last error |
 | `jobs:retry-dead [--name N] [--id ID ...]` | Requeue dead jobs; with neither option it asks for confirmation (`--yes` skips) |
 | `jobs:cancel JOB_ID` | Cancel a scheduled or queued job (flag a running one) |
+| `jobs:purge-dead` | Permanently remove dead-letter jobs from the backend (via `JobsAdminModule.for_root(...)`) |
+
+`JobsAdminModule` is separate from the default command set. Import it alongside the existing jobs
+module to enable `jobs:purge-dead`; backends that do not support purging report an error.
 
 ## Leases, heartbeats and drain
 
@@ -83,9 +87,11 @@ Lifecycle events are published on the app's `SignalBus`:
 ```python
 from lauren_jobs import JobFailed
 
+
 @app.signals.on(JobFailed)
-async def log_failure(event: JobFailed) -> None:
-    ...   # event.will_retry, event.retry_at, event.error
+async def log_failure(
+    event: JobFailed,
+) -> None: ...  # event.will_retry, event.retry_at, event.error
 ```
 
 `JobEnqueued` (in the enqueuing process), `JobStarted`, `JobSucceeded`, `JobFailed`, `JobDead`
@@ -103,7 +109,7 @@ async def log_failure(event: JobFailed) -> None:
 
 ```python
 JobsModule.for_root_async(
-    backend_factory=lambda settings: MemoryJobBackend(),   # sync or async
+    backend_factory=lambda settings: MemoryJobBackend(),  # sync or async
     injects=[AppSettings],
     imports=[ConfigModule],
     jobs=[SendWelcomeEmail],

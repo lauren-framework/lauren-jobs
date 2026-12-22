@@ -36,6 +36,15 @@ class JobBackend(Protocol):
     async def push(self, envelopes: Sequence[JobEnvelope]) -> None:
         """Store jobs. ``run_at`` in the future => ``scheduled``, else ``queued``."""
 
+    async def push_unique(self, envelopes: Sequence[JobEnvelope]) -> list[str]:
+        """Atomically store jobs and return their resolved IDs.
+
+        Envelopes with ``unique_key`` and ``unique_ttl`` share an active identity
+        by ``(name, key)`` until the TTL from successful enqueue expires. On
+        ``ignore``, return the existing ID; on ``reject``, raise ``ValueError``.
+        A reject must not partially enqueue a batch.
+        """
+
     async def fetch(
         self, queues: Sequence[str], *, limit: int, lease: float, worker_id: str
     ) -> list[JobEnvelope]:
@@ -47,7 +56,9 @@ class JobBackend(Protocol):
         reached ``max_attempts``). No two concurrent callers receive the same job.
         """
 
-    async def heartbeat(self, job_ids: Sequence[str], *, lease: float, worker_id: str) -> HeartbeatResult:
+    async def heartbeat(
+        self, job_ids: Sequence[str], *, lease: float, worker_id: str
+    ) -> HeartbeatResult:
         """Extend the lease of running jobs ``worker_id`` holds."""
 
     async def complete(
@@ -95,3 +106,23 @@ class JobBackend(Protocol):
 
     async def stats(self, queue: str | None = None) -> Mapping[str, Mapping[str, int]]:
         """Job counts as ``{queue: {state: count}}`` (only ``queue`` when given)."""
+
+    async def acquire_scheduler_lease(self, token: str, *, ttl: float) -> bool: ...
+
+    async def renew_scheduler_lease(self, token: str, *, ttl: float) -> bool: ...
+
+    async def release_scheduler_lease(self, token: str) -> bool: ...
+
+    async def get_schedule_cursor(self, schedule_id: str) -> datetime | None: ...
+
+    async def set_schedule_cursor(self, schedule_id: str, occurrence: datetime) -> None: ...
+
+    async def advance_schedule_cursor(
+        self, schedule_id: str, occurrence: datetime, token: str
+    ) -> bool:
+        """Advance only while holding the active scheduler lease; never move backward."""
+
+    async def persist_schedule_occurrence(
+        self, schedule_id: str, occurrence: datetime, envelope: JobEnvelope, token: str
+    ) -> bool:
+        """Fenced, idempotently enqueue an occurrence and advance its cursor atomically."""

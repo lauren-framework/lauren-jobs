@@ -108,7 +108,12 @@ async def test_exhausted_attempts_go_dead_with_signal_and_replay() -> None:
         assert "attempt 4 failed" in dead.last_error.message
         deads = [e for e in events if isinstance(e, JobDead)]
         assert [e.reason for e in deads] == ["exhausted"]
-        assert [e.will_retry for e in events if isinstance(e, JobFailed)] == [True, True, True, False]
+        assert [e.will_retry for e in events if isinstance(e, JobFailed)] == [
+            True,
+            True,
+            True,
+            False,
+        ]
 
         rt = jobs.runtime
         assert await rt.retry_dead(ids=(ref.id,)) == 1
@@ -145,7 +150,7 @@ async def test_retry_job_after_overrides_backoff() -> None:
 
 async def test_retry_on_and_discard_on_policies() -> None:
     async with started(build_module()) as app:
-        jobs, queue, rec, events = await _setup(app)
+        jobs, queue, _rec, events = await _setup(app)
         await queue.enqueue(Picky("key"))  # discard_on -> dead at once
         await queue.enqueue(Picky("other"))  # not in retry_on -> dead at once
         await queue.enqueue(Picky("value"))  # retried
@@ -203,7 +208,7 @@ async def test_cancel_queued_job_and_unknown() -> None:
 
 async def test_cancel_running_job_sets_cooperative_flag() -> None:
     async with started(build_module()) as app:
-        jobs, queue, rec, events = await _setup(app)
+        jobs, queue, rec, _events = await _setup(app)
         ref = await queue.enqueue(Blocking())
         task = asyncio.ensure_future(jobs.drain())
         await asyncio.wait_for(rec.started.wait(), 10)

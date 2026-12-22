@@ -33,7 +33,9 @@ def _parser() -> argparse.ArgumentParser:
     work.add_argument(
         "--queues", default="", help="comma-separated queues to serve (default: every job queue)"
     )
-    work.add_argument("-c", "--concurrency", type=int, default=0, help="jobs to run at once (default: 2)")
+    work.add_argument(
+        "-c", "--concurrency", type=int, default=0, help="jobs to run at once (default: 2)"
+    )
     work.add_argument(
         "--drain-timeout",
         type=float,
@@ -46,7 +48,9 @@ def _parser() -> argparse.ArgumentParser:
         default=0.0,
         help="seconds a fetched job stays leased (default: the module's lease)",
     )
-    work.add_argument("--stop-when-empty", action="store_true", help="exit as soon as nothing is runnable")
+    work.add_argument(
+        "--stop-when-empty", action="store_true", help="exit as soon as nothing is runnable"
+    )
     work.add_argument(
         "--allow-private-backend",
         action="store_true",
@@ -101,7 +105,9 @@ async def _work(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
         return EXIT_ERROR
 
 
-async def _serve(ctx: ApplicationContext, args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
+async def _serve(
+    ctx: ApplicationContext, args: argparse.Namespace, out: TextIO, err: TextIO
+) -> int:
     async with ctx:
         runtime: JobsRuntime = ctx.get(JobsRuntime)
         backend = runtime.backend
@@ -131,7 +137,9 @@ async def _serve(ctx: ApplicationContext, args: argparse.Namespace, out: TextIO,
         )
         out.flush()
         report = await runtime.serve(options, until=ctx.wait_for_shutdown_signal())
-        out.write(f"worker stopped: {report.processed} job(s) processed, {report.released} released\n")
+        out.write(
+            f"worker stopped: {report.processed} job(s) processed, {report.released} released\n"
+        )
     return EXIT_OK
 
 

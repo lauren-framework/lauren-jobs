@@ -37,7 +37,9 @@ class JobsCommands:
         self,
         ctx: CommandContext,
         *,
-        queues: Annotated[str, Opt(help="comma-separated queues to serve (default: every job queue)")] = "",
+        queues: Annotated[
+            str, Opt(help="comma-separated queues to serve (default: every job queue)")
+        ] = "",
         concurrency: Annotated[int, Opt(short="-c", help="jobs to run at once (default: 2)")] = 0,
         drain_timeout: Annotated[
             float, Opt(help="seconds to wait for running jobs on shutdown (default: 30)")
@@ -110,16 +112,20 @@ class JobsCommands:
         for record in records:
             error = record.last_error
             detail = f"{error.code}: {error.message}" if error is not None else "-"
-            ctx.echo(f"{record.id}  {record.name}  queue={record.queue}  attempts={record.attempt}  {detail}")
+            ctx.echo(
+                f"{record.id}  {record.name}  queue={record.queue}  attempts={record.attempt}  {detail}"
+            )
         return 0
 
-    @command("jobs:retry-dead", help="Requeue dead jobs by --id, by --name, or all of them (with --yes).")
+    @command(
+        "jobs:retry-dead", help="Requeue dead jobs by --id, by --name, or all of them (with --yes)."
+    )
     async def retry_dead(
         self,
         ctx: CommandContext,
         *,
         name: Annotated[str, Opt(help="requeue the dead jobs of this name")] = "",
-        id: Annotated[tuple[str, ...], Opt(help="requeue this job id (repeatable)")] = (),  # noqa: A002
+        id: Annotated[tuple[str, ...], Opt(help="requeue this job id (repeatable)")] = (),
     ) -> int:
         if not name and not id and not ctx.confirm("Requeue EVERY dead job?"):
             return 1
@@ -134,3 +140,21 @@ class JobsCommands:
             return 0
         ctx.error(f"job {job_id} is unknown or already finished")
         return 1
+
+
+@injectable(scope=Scope.SINGLETON)
+class JobsAdminCommands:
+    """Operational commands kept separate from the ordinary jobs command set."""
+
+    def __init__(self, runtime: JobsRuntime) -> None:
+        self._rt = runtime
+
+    @command("jobs:purge-dead", help="Permanently remove dead-letter jobs from the backend.")
+    async def purge_dead(self, ctx: CommandContext) -> int:
+        purge = getattr(self._rt.backend, "purge_dead", None)
+        if not callable(purge):
+            ctx.error(f"the {self._rt.backend.name!r} backend does not support purging dead jobs")
+            return 2
+        count = await purge()
+        ctx.echo(f"purged {count} dead job(s)")
+        return 0

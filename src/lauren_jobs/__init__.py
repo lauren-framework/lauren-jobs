@@ -9,10 +9,12 @@ by workers that reuse your application module unchanged::
     class SendWelcomeEmail:
         user_id: int
 
+
     @injectable()
     class EmailJobs:
         @on_job(SendWelcomeEmail)
         async def send(self, job: SendWelcomeEmail, ctx: JobContext) -> None: ...
+
 
     @module(imports=[JobsModule.for_root(jobs=[SendWelcomeEmail])], providers=[EmailJobs])
     class AppModule: ...
@@ -31,10 +33,11 @@ from ._context import JobContext
 from ._errors import DiscardJob, JobTimeoutError, RetryJob
 from ._handlers import JobBinding, JobTable, OnJobMeta, on_job
 from ._job import JobMeta, Unique, job
-from ._module import JobsModule
+from ._module import JobsAdminModule, JobsModule
 from ._queue import JobQueue
 from ._registry import JobRegistry
 from ._runtime import JobsRuntime, attach_signals, validate_jobs
+from ._schedule import Schedule, get_schedule, schedule
 from ._settings import JobsSettings, Workers
 from ._signals import (
     JobCancelled,
@@ -45,6 +48,7 @@ from ._signals import (
     JobStarted,
     JobSucceeded,
 )
+from ._telemetry import JobsTelemetry, NullJobsTelemetry, OpenTelemetryJobsTelemetry
 from ._types import (
     HeartbeatResult,
     JobEnvelope,
@@ -58,57 +62,64 @@ from ._worker import WorkerOptions, WorkerReport, WorkerSupervisor
 from .backends import InlineJobBackend, MemoryJobBackend
 
 __all__ = [
-    # defining jobs
-    "job",
-    "on_job",
-    "JobMeta",
-    "OnJobMeta",
-    "Unique",
     "Backoff",
-    "JobContext",
-    # control flow
-    "RetryJob",
     "DiscardJob",
-    "JobTimeoutError",
-    # enqueueing and inspecting
-    "JobQueue",
-    "JobRef",
-    "JobRecord",
-    "JobState",
-    "JobError",
-    "JobErrorCode",
-    "JobRegistry",
-    # module wiring
-    "JobsModule",
-    "JobsSettings",
-    "Workers",
-    "validate_jobs",
-    "attach_signals",
-    # runtime and workers
-    "JobsRuntime",
-    "JobTable",
-    "JobBinding",
-    "WorkerOptions",
-    "WorkerSupervisor",
-    "WorkerReport",
+    "HeartbeatResult",
+    "InlineJobBackend",
     # backends
     "JobBackend",
+    "JobBinding",
+    "JobCancelled",
+    "JobContext",
+    "JobDead",
+    "JobEnqueued",
     "JobEnvelope",
-    "HeartbeatResult",
-    "MemoryJobBackend",
-    "InlineJobBackend",
+    "JobError",
+    "JobErrorCode",
     # signals
     "JobEvent",
-    "JobEnqueued",
-    "JobStarted",
-    "JobSucceeded",
     "JobFailed",
-    "JobDead",
-    "JobCancelled",
+    "JobMeta",
+    # enqueueing and inspecting
+    "JobQueue",
+    "JobRecord",
+    "JobRef",
+    "JobRegistry",
+    "JobStarted",
+    "JobState",
+    "JobSucceeded",
+    "JobTable",
+    "JobTimeoutError",
+    "JobsAdminModule",
+    # module wiring
+    "JobsModule",
+    # runtime and workers
+    "JobsRuntime",
+    "JobsSettings",
+    "JobsTelemetry",
+    "MemoryJobBackend",
+    "NullJobsTelemetry",
+    "NullRequestContextAdapter",
+    "OnJobMeta",
+    "OpenTelemetryJobsTelemetry",
     # request-context seam
     "RequestContextAdapter",
     "RequestMeta",
-    "NullRequestContextAdapter",
+    # control flow
+    "RetryJob",
+    "Schedule",
+    "Unique",
+    "WorkerOptions",
+    "WorkerReport",
+    "WorkerSupervisor",
+    "Workers",
+    "attach_signals",
+    "get_schedule",
+    # defining jobs
+    "job",
+    "on_job",
+    "schedule",
+    "validate_jobs",
 ]
 
 try:

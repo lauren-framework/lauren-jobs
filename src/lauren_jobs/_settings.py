@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from lauren.scheduling import Clock
@@ -12,6 +12,7 @@ from lauren.scheduling import Clock
 from ._adapter import RequestContextAdapter
 from ._errors import JOBS_CONFIG, startup_error
 from ._registry import JobRegistry
+from ._telemetry import JobsTelemetry, NullJobsTelemetry
 
 #: Attribute ``JobsModule.for_root`` sets on the module class it generates
 #: (the same pattern core's ``ScheduleModule`` uses).
@@ -119,7 +120,11 @@ class Workers:
                 f"Workers: queues= takes a list or dict of names, got the string {self.queues!r}",
                 option="queues",
             )
-        pairs = self.queues.items() if isinstance(self.queues, Mapping) else ((q, 1) for q in self.queues)
+        pairs = (
+            self.queues.items()
+            if isinstance(self.queues, Mapping)
+            else ((q, 1) for q in self.queues)
+        )
         out: list[tuple[str, int]] = []
         for queue, weight in pairs:
             check_queue_name(queue, where="Workers", option="queues")
@@ -148,7 +153,9 @@ class JobsSettings:
     poll_interval: float
     clock: Clock
     request_context: RequestContextAdapter
+    telemetry: JobsTelemetry = field(default_factory=NullJobsTelemetry)
     embedded_workers: Workers | None = None
+    keep_results: int = 10_000
 
 
 @dataclass(frozen=True, slots=True)

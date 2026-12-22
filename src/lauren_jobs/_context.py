@@ -29,16 +29,16 @@ class JobContext:
     """
 
     __slots__ = (
+        "_attempt",
+        "_beat",
+        "_cancelled",
+        "_enqueued_at",
         "_job_id",
+        "_max_attempts",
         "_name",
         "_queue",
-        "_attempt",
-        "_max_attempts",
-        "_enqueued_at",
         "_request_id",
         "_traceparent",
-        "_cancelled",
-        "_beat",
     )
 
     def __init__(

@@ -24,8 +24,13 @@ from lauren import injectable
 from lauren_jobs import Backoff, JobContext, job, on_job
 
 
-@job(name="welcome-email", queue="emails", max_attempts=5,
-     backoff=Backoff.exponential(initial=2.0, max=600.0), timeout=30.0)
+@job(
+    name="welcome-email",
+    queue="emails",
+    max_attempts=5,
+    backoff=Backoff.exponential(initial=2.0, max=600.0),
+    timeout=30.0,
+)
 @dataclass(frozen=True)
 class SendWelcomeEmail:
     user_id: int
@@ -36,7 +41,7 @@ class EmailJobs:
     def __init__(self, mailer: Mailer) -> None:
         self._mailer = mailer
 
-    @on_job(SendWelcomeEmail)                      # (self, job: T[, ctx: JobContext]) only
+    @on_job(SendWelcomeEmail)  # (self, job: T[, ctx: JobContext]) only
     async def send(self, job: SendWelcomeEmail, ctx: JobContext) -> None:
         await self._mailer.send_welcome(job.user_id)
 ```
@@ -55,11 +60,14 @@ decorated again.
 from lauren import module
 from lauren_jobs import JobsModule, Workers
 
+
 @module(
-    imports=[JobsModule.for_root(
-        jobs=[SendWelcomeEmail],                              # explicit allow-list
-        embedded_workers=Workers(queues=["emails"], concurrency=4),
-    )],
+    imports=[
+        JobsModule.for_root(
+            jobs=[SendWelcomeEmail],  # explicit allow-list
+            embedded_workers=Workers(queues=["emails"], concurrency=4),
+        )
+    ],
     providers=[EmailJobs],
 )
 class AppModule: ...
@@ -75,7 +83,7 @@ through DI.
 from lauren_jobs import JobQueue
 
 ref = await queue.enqueue(SendWelcomeEmail(user_id=1), delay=timedelta(seconds=30))
-record = await queue.get(ref.id)       # state, attempt, last_error
+record = await queue.get(ref.id)  # state, attempt, last_error
 await queue.cancel(ref.id)
 ```
 
@@ -100,13 +108,16 @@ poll `ctx.cancelled` in sync handlers.
 ## Test
 
 ```python
-@module(imports=[JobsModule.for_testing(jobs=[SendWelcomeEmail])], providers=[EmailJobs, FakeMailer])
+@module(
+    imports=[JobsModule.for_testing(jobs=[SendWelcomeEmail])], providers=[EmailJobs, FakeMailer]
+)
 class TestAppModule: ...
 
-jobs = await app.container.resolve(JobsTester)     # lauren_jobs.testing
+
+jobs = await app.container.resolve(JobsTester)  # lauren_jobs.testing
 await queue.enqueue(SendWelcomeEmail(1))
-await jobs.drain()                                  # real handlers, real DI
-await jobs.fast_forward()                           # retries/delays via the fake clock
+await jobs.drain()  # real handlers, real DI
+await jobs.fast_forward()  # retries/delays via the fake clock
 assert jobs.succeeded and not jobs.dead
 ```
 

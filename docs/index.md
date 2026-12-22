@@ -30,5 +30,4 @@ pip install lauren-jobs
 
 ## Status
 
-0.1.0 ships the core. Redis (0.2.0) and Postgres (0.3.0) backends, enforced uniqueness, recurring
-schedules, results and the admin module are not available yet; each guide says what is missing.
+The package is pre-release. Redis support (`lauren-jobs[redis]`), enforced uniqueness, pure recurring-schedule definitions, `JobQueue.wait()`, configurable result retention, and `JobsAdminModule` are implemented. Automatic recurring execution and distributed schedule leadership are not implemented. Postgres support and request-context propagation remain separate roadmap work.

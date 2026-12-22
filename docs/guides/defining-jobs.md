@@ -51,7 +51,10 @@ It attaches a `JobMeta` to the payload class (`__lauren_job__`, read from the cl
 | `retry_on` | `(Exception,)` | Exceptions worth retrying. |
 | `discard_on` | `()` | Exceptions that kill the job immediately. |
 | `lease` | worker lease | Per-job lease override for long jobs. |
-| `unique` | none | Accepted but **not enforced** in 0.1.0 (see [Scheduling](scheduling.md)). |
+| `max_concurrency` | none | Limit simultaneously running deliveries of this job type across workers sharing a backend. |
+| `version` | `1` | Current payload schema version. |
+| `upgrades` | none | Consecutive version-to-version payload migration functions. |
+| `unique` | none | Optional de-duplication policy (backend support required). |
 
 Payloads may be dataclasses, `TypedDict`, `NamedTuple`, `msgspec.Struct` or pydantic models: whatever
 Lauren validates natively. They are encoded as compact JSON (no pickle) and decoded again when a worker
@@ -59,10 +62,34 @@ fetches them. A payload that no longer decodes goes `dead` with error code `payl
 crashes the worker. A `TypedDict` value is a plain `dict` at run time, so enqueue it with
 `queue.enqueue(value, job=MyTypedDict)`.
 
+### Payload schema upgrades
+
+Bump `version` when changing the shape of an already-enqueued payload. Declare one pure migration
+function for each step, keyed by the version it accepts; Lauren applies them in order before validating
+the current payload type:
+
+```python
+@job(
+    version=3,
+    upgrades={
+        1: lambda data: {**data, "currency": "USD"},
+        2: lambda data: {**data, "amount_cents": int(data.pop("amount") * 100)},
+    },
+)
+@dataclass(frozen=True)
+class ChargeInvoice:
+    amount_cents: int
+    currency: str
+```
+
+The `upgrades` mapping must cover every step from version 1 to `version - 1`. Stored payloads without a
+version marker are treated as version 1 for compatibility; unsupported future versions and invalid
+migrations fail payload decoding and follow the normal `payload_invalid` dead-letter path.
+
 ### Backoff
 
 ```python
-Backoff.exponential(initial=1.0, factor=2.0, max=300.0, jitter=0.1)   # the default
+Backoff.exponential(initial=1.0, factor=2.0, max=300.0, jitter=0.1)  # the default
 Backoff.fixed(30.0)
 ```
 
@@ -85,7 +112,7 @@ raises `DIScopeViolationError` at startup. Each execution resolves the handler i
 ```python
 @injectable(scope=Scope.REQUEST)
 class ReportJobs:
-    def __init__(self, session: DbSession) -> None:   # DbSession is Scope.REQUEST
+    def __init__(self, session: DbSession) -> None:  # DbSession is Scope.REQUEST
         self._session = session
 ```
 
@@ -125,8 +152,8 @@ interrupted, so poll `ctx.cancelled` between steps.
 from datetime import timedelta
 from lauren_jobs import DiscardJob, RetryJob
 
-raise RetryJob("rate limited", after=timedelta(minutes=5))   # retry later, overriding the backoff
-raise DiscardJob("user deleted")                              # dead now, no retry
+raise RetryJob("rate limited", after=timedelta(minutes=5))  # retry later, overriding the backoff
+raise DiscardJob("user deleted")  # dead now, no retry
 ```
 
 Any other exception is a failure: retried with the job's backoff unless it matches `discard_on` or is
@@ -145,8 +172,8 @@ ref = await queue.enqueue(SendWelcomeEmail(user_id=1))
 ref = await queue.enqueue(SendWelcomeEmail(user_id=1), delay=timedelta(seconds=30))
 ref = await queue.enqueue(SendWelcomeEmail(user_id=1), run_at=datetime(2030, 1, 1, tzinfo=UTC))
 refs = await queue.enqueue_many([SendWelcomeEmail(1), SendWelcomeEmail(2)], queue="emails")
-record = await queue.get(ref.id)       # JobRecord: state, attempts, last_error, decoded payload
-await queue.cancel(ref.id)             # scheduled/queued: cancelled; running: ctx.cancelled turns True
+record = await queue.get(ref.id)  # JobRecord: state, attempts, last_error, decoded payload
+await queue.cancel(ref.id)  # scheduled/queued: cancelled; running: ctx.cancelled turns True
 ```
 
 `enqueue` raises `TypeError` for a payload whose type is not in `jobs=[...]`. `delay` and `run_at` are

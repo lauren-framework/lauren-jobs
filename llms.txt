@@ -31,11 +31,11 @@ DI scope. **Delivery is at-least-once: handlers must be idempotent.**
 
 ## Key symbols
 
-- `job`, `on_job`, `JobMeta`, `OnJobMeta`, `Unique`, `Backoff` — define jobs and handlers
+- `job`, `on_job`, `schedule`, `get_schedule`, `Schedule`, `JobMeta`, `OnJobMeta`, `Unique`, `Backoff` — define jobs, schedules and handlers
 - `JobContext` — attempt, ids, `heartbeat()`, cooperative `cancelled`
 - `RetryJob`, `DiscardJob`, `JobTimeoutError` — control flow from handlers
 - `JobQueue`, `JobRef`, `JobRecord`, `JobState`, `JobError`, `JobErrorCode`, `JobRegistry` — enqueue and inspect
-- `JobsModule` (`for_root`, `for_root_async`, `for_testing`), `JobsSettings`, `Workers`, `validate_jobs`, `attach_signals`
+- `JobsModule` (`for_root`, `for_root_async`, `for_testing`), `JobsAdminModule`, `JobsSettings`, `Workers`, `validate_jobs`, `attach_signals`
 - `JobsRuntime`, `JobTable`, `JobBinding`, `WorkerOptions`, `WorkerSupervisor`, `WorkerReport` — runtime and workers
 - `JobBackend`, `JobEnvelope`, `HeartbeatResult`, `MemoryJobBackend`, `InlineJobBackend` — backends
 - `JobEnqueued`, `JobStarted`, `JobSucceeded`, `JobFailed`, `JobDead`, `JobCancelled`, `JobEvent` — signals

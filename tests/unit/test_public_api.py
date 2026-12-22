@@ -27,7 +27,12 @@ def test_scaffold_placeholders_are_gone() -> None:
         assert not hasattr(lauren_jobs, name)
     offenders = [
         str(path.relative_to(ROOT))
-        for path in [*ROOT.glob("src/**/*.py"), ROOT / "README.md", ROOT / "AGENTS.md", ROOT / "CLAUDE.md"]
+        for path in [
+            *ROOT.glob("src/**/*.py"),
+            ROOT / "README.md",
+            ROOT / "AGENTS.md",
+            ROOT / "CLAUDE.md",
+        ]
         if "TODO" in path.read_text(encoding="utf-8")
     ]
     assert not offenders, offenders

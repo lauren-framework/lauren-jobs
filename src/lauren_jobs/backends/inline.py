@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Literal
 
 from lauren.scheduling import Clock
@@ -38,7 +39,9 @@ class InlineJobBackend(MemoryJobBackend):
         max_finished: int = 10_000,
     ) -> None:
         if mode not in ("collect", "immediate"):
-            raise ValueError(f"InlineJobBackend(mode=) must be 'collect' or 'immediate', got {mode!r}")
+            raise ValueError(
+                f"InlineJobBackend(mode=) must be 'collect' or 'immediate', got {mode!r}"
+            )
         super().__init__(clock=clock, max_finished=max_finished)
         self.mode: Literal["collect", "immediate"] = mode
         self._history: list[JobEnvelope] = []
@@ -53,3 +56,18 @@ class InlineJobBackend(MemoryJobBackend):
         await super().push(envelopes)
         with self._lock:
             self._history.extend(envelopes)
+
+
+    async def persist_schedule_occurrence(
+        self, schedule_id: str, occurrence: datetime, envelope: JobEnvelope, token: str
+    ) -> bool:
+        key = (schedule_id, occurrence.astimezone(UTC))
+        with self._lock:
+            already_persisted = key in self._schedule_occurrences
+        stored = await super().persist_schedule_occurrence(
+            schedule_id, occurrence, envelope, token
+        )
+        if stored and not already_persisted:
+            with self._lock:
+                self._history.append(envelope)
+        return stored

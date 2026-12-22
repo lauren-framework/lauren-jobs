@@ -126,12 +126,14 @@ async def test_complete_failures_leave_the_job_to_be_redelivered(mode: str) -> N
         ref = await queue.enqueue(Greet("x"))
         backend.complete_mode = mode
         assert await rt.drain() == 1
-        assert (await queue.get(ref.id)).state is JobState.RUNNING  # type: ignore[union-attr]
+        record = await queue.get(ref.id)
+        assert record is not None and record.state is JobState.RUNNING
         backend.complete_mode = "ok"
         await clock.advance(31.0)  # the lease expires; another worker gets it
         assert await rt.drain() == 1
         assert rec.calls == [("x", 1), ("x", 2)]
-        assert (await queue.get(ref.id)).state is JobState.SUCCEEDED  # type: ignore[union-attr]
+        record = await queue.get(ref.id)
+        assert record is not None and record.state is JobState.SUCCEEDED
 
 
 @pytest.mark.parametrize("mode", ["raise", "lost"])
@@ -153,12 +155,16 @@ async def test_unrunnable_job_reporting_problems_are_survived() -> None:
     clock = ManualClock()
     backend = HostileBackend(clock)
     async with started(_module(backend, clock)) as app:
-        rt, queue, _ = await _parts(app)
+        rt, _queue, _ = await _parts(app)
         for index, mode in enumerate(("raise", "lost")):
             await backend.push(
                 [
                     JobEnvelope(
-                        id=f"u{index}", name="gone", queue="default", payload=b"{}", enqueued_at=clock.now()
+                        id=f"u{index}",
+                        name="gone",
+                        queue="default",
+                        payload=b"{}",
+                        enqueued_at=clock.now(),
                     )
                 ]
             )
@@ -181,7 +187,8 @@ async def test_cancel_racing_a_failing_job_ends_cancelled_not_retried() -> None:
         assert await queue.cancel(ref.id) is True
         rec.gate.set()
         await asyncio.wait_for(task, TIMEOUT)
-        assert (await queue.get(ref.id)).state is JobState.CANCELLED  # type: ignore[union-attr]
+        record = await queue.get(ref.id)
+        assert record is not None and record.state is JobState.CANCELLED
         assert [type(e) for e in events] == [JobCancelled]
 
 
@@ -208,14 +215,16 @@ async def test_a_handler_that_cancels_itself_is_a_failure() -> None:
         assert await rt.drain() == 1
         record = await queue.get(ref.id)
         assert record is not None and record.state is JobState.DEAD
-        assert record.last_error is not None and "cancelled from inside" in record.last_error.message
+        assert (
+            record.last_error is not None and "cancelled from inside" in record.last_error.message
+        )
 
 
 async def test_drain_is_not_reentrant_and_bounded() -> None:
     clock = ManualClock()
     backend = HostileBackend(clock)
     async with started(_module(backend, clock)) as app:
-        rt, queue, rec = await _parts(app)
+        rt, queue, _rec = await _parts(app)
         await queue.enqueue_many([Greet("a"), Greet("b"), Greet("c")])
         with pytest.raises(RuntimeError, match="keeps re-enqueueing"):
             await rt.drain(max_jobs=2)
@@ -328,7 +337,9 @@ async def test_serve_stops_when_the_until_future_completes_and_on_cancellation()
     async with started(_module(backend, clock)) as app:
         rt, queue, rec = await _parts(app)
         stop = asyncio.Event()
-        task = asyncio.ensure_future(rt.serve(rt.worker_options(poll_interval=0.01), until=stop.wait()))
+        task = asyncio.ensure_future(
+            rt.serve(rt.worker_options(poll_interval=0.01), until=stop.wait())
+        )
         await queue.enqueue(Greet("served"))
         for _ in range(500):
             if rec.calls:
@@ -339,7 +350,9 @@ async def test_serve_stops_when_the_until_future_completes_and_on_cancellation()
         assert report.processed == 1
 
         never = asyncio.Event()
-        task = asyncio.ensure_future(rt.serve(rt.worker_options(poll_interval=0.01), until=never.wait()))
+        task = asyncio.ensure_future(
+            rt.serve(rt.worker_options(poll_interval=0.01), until=never.wait())
+        )
         await asyncio.sleep(0.05)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -355,7 +368,8 @@ async def test_dead_jobs_and_retry_dead_helpers() -> None:
             await queue.enqueue(SelfCancel())
         await rt.drain()
         assert (
-            len(await rt.dead_jobs()) == 3 and len(await rt.dead_jobs(name="tests.self-cancel", limit=2)) == 2
+            len(await rt.dead_jobs()) == 3
+            and len(await rt.dead_jobs(name="tests.self-cancel", limit=2)) == 2
         )
         assert await rt.retry_dead(name="tests.self-cancel") == 3
         assert await rt.dead_jobs() == []

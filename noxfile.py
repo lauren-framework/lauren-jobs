@@ -52,6 +52,18 @@ def _sync(session: nox.Session) -> None:
     )
 
 
+def _install_extras(session: nox.Session) -> None:
+    """Install optional backend and telemetry dependencies for full validation."""
+    session.run_install(
+        "uv",
+        "pip",
+        "install",
+        "-e",
+        ".[redis,postgres,otel]",
+        external=True,
+    )
+
+
 def _build(session: nox.Session) -> None:
     """Build into an empty ``dist/`` so a stale archive cannot pass the checks."""
     shutil.rmtree("dist", ignore_errors=True)
@@ -76,6 +88,7 @@ def lint(session: nox.Session) -> None:
 def typecheck(session: nox.Session) -> None:
     """Type-check the package, the scripts and the tests."""
     _sync(session)
+    _install_extras(session)
     session.run("ty", "check", *session.posargs)
 
 
@@ -83,6 +96,7 @@ def typecheck(session: nox.Session) -> None:
 def tests(session: nox.Session) -> None:
     """Run the whole suite with the coverage floor, on every supported Python."""
     _sync(session)
+    _install_extras(session)
     _pytest(session)
 
 
@@ -124,6 +138,33 @@ def format_check(session: nox.Session) -> None:
     session.run("ruff", "format", "--check", "--force-exclude", *session.posargs)
 
 
+@nox.session(python=PRIMARY_PYTHON)
+def tests_extras(session: nox.Session) -> None:
+    """Install optional backends and verify imports and their tests."""
+    _sync(session)
+    session.run("uv", "pip", "install", "-e", ".[redis,postgres,otel]", external=True)
+    session.run(
+        "python",
+        "-c",
+        "from lauren_jobs.backends.redis import RedisJobBackend; from lauren_jobs.backends.postgres import PostgresJobBackend; from lauren_jobs._telemetry import OpenTelemetryJobsTelemetry; assert RedisJobBackend and PostgresJobBackend and OpenTelemetryJobsTelemetry",
+    )
+    session.run(
+        "pytest",
+        "tests/unit/test_redis_backend.py",
+        "tests/unit/test_postgres_backend.py",
+        "tests/unit/test_telemetry.py",
+        *session.posargs,
+    )
+    if session.env.get("REDIS_URL"):
+        session.run(
+            "python",
+            "-c",
+            "import asyncio, os; from lauren_jobs.backends.redis import RedisJobBackend; from lauren_jobs.testing import run_backend_contract; asyncio.run(run_backend_contract(lambda: RedisJobBackend(url=os.environ['REDIS_URL'])))",
+        )
+    if session.env.get("POSTGRES_DSN"):
+        session.run("pytest", "tests/integration/test_postgres_backend.py", *session.posargs)
+
+
 @nox.session(python=SUPPORTED_PYTHONS)
 def tests_unit(session: nox.Session) -> None:
     """Run only the fast unit tests, without coverage."""
@@ -142,6 +183,7 @@ def tests_integration(session: nox.Session) -> None:
 def coverage(session: nox.Session) -> None:
     """Run the suite and write the terminal, XML and HTML coverage reports."""
     _sync(session)
+    _install_extras(session)
     _pytest(session)
 
 

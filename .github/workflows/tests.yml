@@ -52,3 +52,55 @@ jobs:
           name: coverage-xml
           path: coverage.xml
           if-no-files-found: ${{ job.status == 'success' && 'error' || 'warn' }}
+
+  redis:
+    name: Redis extra and backend contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          enable-cache: true
+      - name: Run Redis extra tests and backend contract
+        run: uv run --frozen nox -s tests_extras
+        env:
+          REDIS_URL: redis://localhost:6379/0
+
+  postgres:
+    name: PostgreSQL extra and backend contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: lauren_jobs
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d lauren_jobs"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          enable-cache: true
+      - name: Run PostgreSQL backend contract
+        run: uv run --frozen nox -s tests_extras
+        env:
+          POSTGRES_DSN: postgres://postgres:postgres@localhost:5432/lauren_jobs

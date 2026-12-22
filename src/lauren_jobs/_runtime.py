@@ -20,7 +20,9 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import random
+import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from lauren import Scope, injectable, post_construct, pre_destruct
@@ -29,13 +31,16 @@ from lauren.signals import LifecycleEvent, SignalBus, StartupBegin, get_default_
 
 from ._adapter import RequestContextAdapter
 from ._backend import JobBackend
+from ._codec import encode_payload
 from ._errors import JOBS_CONFIG, startup_error
 from ._executor import JobExecutor
 from ._handlers import JobTable, compile_table
 from ._registry import JobRegistry
+from ._schedule import get_schedule
 from ._settings import BUNDLE_ATTR, JobsBundle, JobsSettings, Workers
 from ._signals import JobEvent
-from ._types import JobRecord
+from ._telemetry import JobsTelemetry
+from ._types import JobEnvelope, JobRecord
 from ._worker import WorkerOptions, WorkerReport, WorkerSupervisor
 
 if TYPE_CHECKING:
@@ -43,13 +48,32 @@ if TYPE_CHECKING:
     from lauren.context import OperationScope
     from lauren.logging import Logger
 
+
+def _latest_due_occurrence(
+    definition: Any, cursor: datetime | None, now: datetime
+) -> datetime | None:
+    """Find the latest occurrence at or before now; old occurrences are not replayed."""
+    candidate = definition.next_after(cursor if cursor is not None else now - timedelta(minutes=1))
+    if candidate > now:
+        return None
+    latest = candidate
+    while True:
+        following = definition.next_after(latest)
+        if following > now:
+            break
+        latest = following
+    return latest
+
+
 _DRAIN_LIMIT = 10_000
 
 
 def bundle_of(app: LaurenApp) -> JobsBundle:
     """The :class:`JobsBundle` of the one ``JobsModule`` ``app`` imports (``StartupError`` otherwise)."""
     found = [
-        module.__dict__[BUNDLE_ATTR] for module in app.module_graph.modules if BUNDLE_ATTR in module.__dict__
+        module.__dict__[BUNDLE_ATTR]
+        for module in app.module_graph.modules
+        if BUNDLE_ATTR in module.__dict__
     ]
     if not found:
         raise startup_error(
@@ -78,7 +102,9 @@ def validate_jobs(app: LaurenApp) -> JobTable:
     worker entry point. Returns the compiled :class:`JobTable`.
     """
     bundle = bundle_of(app)
-    return compile_table(app.container.all_providers(), bundle.registry, type_compiler=app.type_compiler)
+    return compile_table(
+        app.container.all_providers(), bundle.registry, type_compiler=app.type_compiler
+    )
 
 
 @injectable(scope=Scope.SINGLETON)
@@ -99,6 +125,9 @@ class JobsRuntime:
         self._draining = False
         self.rng = random.Random()
         self.executor = JobExecutor(self)
+        self._scheduler_task: asyncio.Task[None] | None = None
+        self._scheduler_token = uuid.uuid4().hex
+        self._scheduler_stop = asyncio.Event()
 
     # -- wiring ----------------------------------------------------------
 
@@ -117,6 +146,10 @@ class JobsRuntime:
     @property
     def clock(self) -> Clock:
         return self._settings.clock
+
+    @property
+    def telemetry(self) -> JobsTelemetry:
+        return self._settings.telemetry
 
     @property
     def adapter(self) -> RequestContextAdapter:
@@ -177,11 +210,14 @@ class JobsRuntime:
                 "backend cannot serve long-running workers; use the memory backend (or a shared one)",
             )
         self._table = validate_jobs(app)
+        set_keep_results = getattr(self._backend, "set_keep_results", None)
+        if callable(set_keep_results):
+            set_keep_results(self._settings.keep_results)
         for binding in self._table.bindings:
             if binding.meta.unique is not None:
                 self.log_warn(
-                    f"job {binding.name!r} declares unique=, which lauren-jobs 0.1.0 does not enforce "
-                    "(duplicates are NOT suppressed until the Redis backend ships)",
+                    f"job {binding.name!r} declares unique=, but the selected backend may not support "
+                    "atomic uniqueness; verify the backend's push_unique implementation",
                     job=binding.name,
                 )
         startup = getattr(self._backend, "startup", None)
@@ -190,8 +226,24 @@ class JobsRuntime:
             if isinstance(result, Awaitable):
                 await result
 
+        if any(get_schedule(job_type) is not None for job_type in self._registry):
+            self._scheduler_stop.clear()
+            self._scheduler_task = asyncio.create_task(
+                self._scheduler_loop(), name="lauren-jobs.scheduler"
+            )
+
     @pre_destruct
     async def _stop(self) -> None:
+        self._scheduler_stop.set()
+        if self._scheduler_task is not None:
+            self._scheduler_task.cancel()
+            await asyncio.gather(self._scheduler_task, return_exceptions=True)
+            self._scheduler_task = None
+        release = getattr(self._backend, "release_scheduler_lease", None)
+        if callable(release):
+            result = release(self._scheduler_token)
+            if isinstance(result, Awaitable):
+                await result
         for supervisor in list(self._supervisors):
             supervisor.request_stop()
         close = getattr(self._backend, "aclose", None)
@@ -199,6 +251,53 @@ class JobsRuntime:
             result = close()
             if isinstance(result, Awaitable):
                 await result
+
+    async def _scheduler_loop(self) -> None:
+        """Poll recurring schedules under a fenced backend lease."""
+        acquire = self._backend.acquire_scheduler_lease
+        renew = self._backend.renew_scheduler_lease
+        get_cursor = self._backend.get_schedule_cursor
+        persist = self._backend.persist_schedule_occurrence
+        ttl = max(3.0, self._settings.poll_interval * 3)
+        while True:
+            if await acquire(self._scheduler_token, ttl=ttl):
+                now = self.clock.now()
+                for cls in self._registry:
+                    definition = get_schedule(cls)
+                    if definition is None:
+                        continue
+                    meta = self._registry.meta_for(cls)
+                    identity = f"{meta.name}:{cls.__module__}.{cls.__qualname__}"
+                    previous = await get_cursor(identity)
+                    latest = _latest_due_occurrence(definition, previous, now)
+                    if latest is not None:
+                        if now - latest > timedelta(minutes=5):
+                            await self._backend.advance_schedule_cursor(
+                                identity, latest, self._scheduler_token
+                            )
+                            continue
+                        await renew(self._scheduler_token, ttl=ttl)
+                        payload = cls()
+                        envelope = JobEnvelope(
+                            id=uuid.uuid4().hex,
+                            name=meta.name,
+                            queue=self._registry.queue_for(cls),
+                            payload=encode_payload(payload),
+                            payload_version=meta.version,
+                            max_concurrency=meta.max_concurrency,
+                            enqueued_at=now,
+                            max_attempts=meta.max_attempts,
+                            priority=meta.priority,
+                            run_at=latest,
+                            lease=meta.lease,
+                        )
+                        await persist(identity, latest, envelope, self._scheduler_token)
+                        self.wake()
+            try:
+                await asyncio.wait_for(self._scheduler_stop.wait(), self._settings.poll_interval)
+                return
+            except TimeoutError:
+                continue
 
     # -- logging and signals ---------------------------------------------
 
@@ -260,7 +359,9 @@ class JobsRuntime:
         workers = dataclasses.replace(base, **{k: v for k, v in overrides.items() if v is not None})
         return WorkerOptions.resolve(workers, self._settings, self.default_queues())
 
-    def new_supervisor(self, options: WorkerOptions, *, worker_id: str | None = None) -> WorkerSupervisor:
+    def new_supervisor(
+        self, options: WorkerOptions, *, worker_id: str | None = None
+    ) -> WorkerSupervisor:
         """A worker for ``options`` (call ``await supervisor.run()``; ``request_stop()`` ends it)."""
         return WorkerSupervisor(self, options, worker_id=worker_id)
 
@@ -309,7 +410,9 @@ class JobsRuntime:
                 )
                 if not leased:
                     return ran
-                await self.executor.execute(leased[0], worker_id=worker_id, lease=self._settings.lease)
+                await self.executor.execute(
+                    leased[0], worker_id=worker_id, lease=self._settings.lease
+                )
                 ran += 1
             raise RuntimeError(
                 f"drain() ran {max_jobs} jobs and more are still runnable: a job keeps re-enqueueing itself?"

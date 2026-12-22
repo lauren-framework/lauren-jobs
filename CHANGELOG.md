@@ -8,6 +8,12 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 ## [Unreleased]
 
 ### Added
+- `@job(version=..., upgrades=...)` payload schema versioning with sequential upgrades and legacy version-1 defaults.
+- Redis-backed durable queues (`lauren-jobs[redis]`), atomic `unique=` enqueueing, `JobQueue.wait()`, configurable finished-result retention, and `JobsAdminModule` dead-job purge command.
+- Durable recurring schedules with distributed leader leases, persisted cursors, and idempotent occurrence enqueueing across Memory, Redis, and Postgres backends. Missed occurrences older than five minutes are skipped; delivery remains at-least-once.
+- `@job(max_concurrency=...)` caps running deliveries per job type across workers sharing Redis or Postgres, with atomic admission checks.
+- Optional OpenTelemetry integration (`lauren-jobs[otel]`) propagates W3C traceparent and creates consumer execution spans; no-op by default.
+
 - `@job` and `@on_job`: typed payloads (dataclass, `TypedDict`, `NamedTuple`, msgspec, pydantic) with
   handlers on ordinary `@injectable` providers, validated at startup (`jobs_*` `StartupError` reasons).
 - `JobQueue` (`enqueue`, `enqueue_many`, `get`, `cancel`), delayed jobs (`delay=`, `run_at=`), JSON
@@ -25,5 +31,4 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - Documentation site, `llms.txt` / `llms-full.txt`, agent skill.
 
 ### Not yet
-- Redis and Postgres backends, enforced `unique=`, recurring `Schedule`, `keep_results` / `wait()`,
-  `JobsAdminModule`, payload versioning (planned for 0.2.0 and 0.3.0).
+- Production validation against external Redis/Postgres services (the contract suites are available and have been run in the development environment).

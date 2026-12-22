@@ -28,7 +28,21 @@ OUTPUT_DIR = Path(__file__).resolve().parent.parent / "docs" / "generated-refere
 
 # Map output filename -> list of "module.SymbolName" strings (or heading tuples).
 _SECTIONS: list[tuple[str, list[str]]] = [
-    ("Defining jobs", ["job", "on_job", "JobMeta", "OnJobMeta", "Unique", "Backoff", "JobContext"]),
+    (
+        "Defining jobs",
+        [
+            "job",
+            "on_job",
+            "schedule",
+            "get_schedule",
+            "Schedule",
+            "JobMeta",
+            "OnJobMeta",
+            "Unique",
+            "Backoff",
+            "JobContext",
+        ],
+    ),
     ("Control flow", ["RetryJob", "DiscardJob", "JobTimeoutError"]),
     (
         "Enqueueing and inspecting",
@@ -36,18 +50,44 @@ _SECTIONS: list[tuple[str, list[str]]] = [
     ),
     (
         "Module wiring",
-        ["JobsModule", "JobsSettings", "Workers", "validate_jobs", "attach_signals"],
+        [
+            "JobsModule",
+            "JobsAdminModule",
+            "JobsSettings",
+            "Workers",
+            "validate_jobs",
+            "attach_signals",
+        ],
     ),
     (
         "Runtime and workers",
-        ["JobsRuntime", "JobTable", "JobBinding", "WorkerOptions", "WorkerSupervisor", "WorkerReport"],
+        [
+            "JobsRuntime",
+            "JobTable",
+            "JobBinding",
+            "WorkerOptions",
+            "WorkerSupervisor",
+            "WorkerReport",
+        ],
     ),
-    ("Backends", ["JobBackend", "JobEnvelope", "HeartbeatResult", "MemoryJobBackend", "InlineJobBackend"]),
+    (
+        "Backends",
+        ["JobBackend", "JobEnvelope", "HeartbeatResult", "MemoryJobBackend", "InlineJobBackend"],
+    ),
     (
         "Signals",
-        ["JobEvent", "JobEnqueued", "JobStarted", "JobSucceeded", "JobFailed", "JobDead", "JobCancelled"],
+        [
+            "JobEvent",
+            "JobEnqueued",
+            "JobStarted",
+            "JobSucceeded",
+            "JobFailed",
+            "JobDead",
+            "JobCancelled",
+        ],
     ),
     ("Request-context seam", ["RequestContextAdapter", "RequestMeta", "NullRequestContextAdapter"]),
+    ("Telemetry", ["JobsTelemetry", "NullJobsTelemetry", "OpenTelemetryJobsTelemetry"]),
 ]
 
 _PAGE: list[str | tuple[str, str]] = [

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+from typing import Any
 
 from lauren import LaurenApp, LaurenFactory, module
 from lauren.scheduling import ManualClock
@@ -31,7 +32,7 @@ from tests.support import (
 TIMEOUT = 20
 
 
-def _app_module(backend: MemoryJobBackend, clock: ManualClock, **kw: object) -> type:
+def _app_module(backend: MemoryJobBackend, clock: ManualClock, **kw: Any) -> type:
     @module(
         imports=[JobsModule.for_root(backend=backend, jobs=ALL_JOBS, clock=clock, **kw)],  # type: ignore[arg-type]
         providers=[Handlers, Recorder],
@@ -50,7 +51,7 @@ async def _parts(app: LaurenApp) -> tuple[JobsRuntime, JobQueue, Recorder]:
     )
 
 
-def _options(rt: JobsRuntime, **kw: object) -> WorkerOptions:
+def _options(rt: JobsRuntime, **kw: Any) -> WorkerOptions:
     kw.setdefault("poll_interval", 0.01)
     return rt.worker_options(**kw)  # type: ignore[arg-type]
 
@@ -125,10 +126,13 @@ async def test_job_exceeding_drain_timeout_is_released_and_taken_by_second_worke
         assert rec.cancel_seen == [True]
 
         rec.gate.set()  # the second worker's run finishes at once
-        second = rt.new_supervisor(_options(rt, concurrency=1, stop_when_empty=True), worker_id="w2")
+        second = rt.new_supervisor(
+            _options(rt, concurrency=1, stop_when_empty=True), worker_id="w2"
+        )
         report2 = await asyncio.wait_for(second.run(), TIMEOUT)
         assert report2.processed == 1
-        assert (await queue.get(ref.id)).state is JobState.SUCCEEDED  # type: ignore[union-attr]
+        record = await queue.get(ref.id)
+        assert record is not None and record.state is JobState.SUCCEEDED
         assert rec.calls == [("blocking", 1)]
 
 
@@ -146,7 +150,8 @@ async def test_lease_expiry_redelivers_a_crashed_workers_job() -> None:
         survivor = rt.new_supervisor(_options(rt, stop_when_empty=True), worker_id="survivor")
         await asyncio.wait_for(survivor.run(), TIMEOUT)
         assert rec.calls == [("crash", 2)]  # at-least-once: delivered again, attempt 2
-        assert (await queue.get(ref.id)).state is JobState.SUCCEEDED  # type: ignore[union-attr]
+        record = await queue.get(ref.id)
+        assert record is not None and record.state is JobState.SUCCEEDED
 
 
 async def test_heartbeats_keep_the_lease_of_a_long_job() -> None:
@@ -197,7 +202,9 @@ async def test_retries_run_through_a_worker_with_virtual_time() -> None:
 async def test_embedded_workers_run_as_a_hosted_service() -> None:
     clock = ManualClock()
     backend = MemoryJobBackend(clock=clock)
-    module_cls = _app_module(backend, clock, embedded_workers=Workers(concurrency=2, poll_interval=0.01))
+    module_cls = _app_module(
+        backend, clock, embedded_workers=Workers(concurrency=2, poll_interval=0.01)
+    )
     app = LaurenFactory.create(module_cls)
     await app.startup()
     try:
@@ -218,8 +225,12 @@ async def test_delayed_job_waits_for_the_clock_in_a_worker() -> None:
     async with started(_app_module(MemoryJobBackend(clock=clock), clock)) as app:
         rt, queue, rec = await _parts(app)
         await queue.enqueue(Greet("later"), delay=timedelta(minutes=1))
-        report = await asyncio.wait_for(rt.new_supervisor(_options(rt, stop_when_empty=True)).run(), TIMEOUT)
+        report = await asyncio.wait_for(
+            rt.new_supervisor(_options(rt, stop_when_empty=True)).run(), TIMEOUT
+        )
         assert report.processed == 0 and rec.calls == []
         await clock.advance(60.0)
-        report = await asyncio.wait_for(rt.new_supervisor(_options(rt, stop_when_empty=True)).run(), TIMEOUT)
+        report = await asyncio.wait_for(
+            rt.new_supervisor(_options(rt, stop_when_empty=True)).run(), TIMEOUT
+        )
         assert report.processed == 1

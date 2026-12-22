@@ -21,6 +21,18 @@ defaults to the module's `default_queue`; `max_attempts` counts deliveries; `tim
 or `timedelta`; `retry_on` / `discard_on` are exception classes. A subclass of a job payload is not a job
 unless decorated again. Bad options raise `DecoratorUsageError`.
 
+### `Schedule`
+
+```python
+Schedule(payload, cron=None, tz="UTC", every=None)
+```
+
+Pure recurring-schedule definition accepting exactly one of five-field `cron=` or `every=` (seconds or `timedelta`). `next_after(aware_datetime)` computes the next UTC occurrence; `due_after(last_occurrence, now, grace=...)` returns a due occurrence within grace or skips stale occurrences. `occurrence_key(occurrence)` gives a stable hash. This model does not persist schedules, enqueue jobs, or coordinate leaders.
+
+### `schedule` and `get_schedule`
+
+`@schedule(cron=..., tz="UTC")` or `@schedule(every=...)` attaches a `Schedule` directly to a payload class. `get_schedule(cls)` reads only that class's own metadata.
+
 ### `JobMeta`
 
 Frozen dataclass of everything `@job` recorded: `name`, `queue`, `max_attempts`, `backoff`, `timeout`,
@@ -95,11 +107,12 @@ await queue.enqueue_many(payloads, *, job=None, delay=None, run_at=None, priorit
                          unique_keys=None, request_id=None, traceparent=None) -> list[JobRef]
 await queue.get(job_id) -> JobRecord | None
 await queue.cancel(job_id) -> bool
+await queue.wait(ref_or_id, timeout=None) -> JobRecord
 ```
 
 `type(payload)` selects the job; pass `job=` for `TypedDict` payloads. `delay` and `run_at` (aware datetime)
 are mutually exclusive. An unregistered payload type raises `TypeError`; bad `delay` / `run_at` raise
-`ValueError`. `cancel` cancels `scheduled` / `queued` jobs and flags `running` ones (`ctx.cancelled`).
+`ValueError`. `cancel` cancels `scheduled` / `queued` jobs and flags `running` ones (`ctx.cancelled`). `wait` returns the terminal `JobRecord` (including dead/cancelled) or raises `TimeoutError`; an unknown id raises `LookupError`.
 
 ### `JobRef`
 
@@ -152,6 +165,10 @@ sync or async factory through DI (`injects` tokens passed positionally; `imports
 `StartupError` with `detail["reason"]` in the `jobs_*` family: `jobs_unregistered_type`, `jobs_duplicate_name`,
 `jobs_missing_handler`, `jobs_ambiguous_handler`, `jobs_bad_handler_signature`, `jobs_bad_payload`,
 `jobs_bad_schedule` (reserved), `jobs_config`.
+
+### `JobsAdminModule`
+
+`JobsAdminModule.for_root(jobs_module)` creates a companion module that imports the existing `JobsModule` and adds `jobs:purge-dead` without creating another backend.
 
 ### `JobsSettings`
 
@@ -312,6 +329,12 @@ Default; captures and activates nothing. Core 1.13 has no request-context API, s
 `traceparent` are only set when passed to `enqueue(...)`.
 
 ---
+
+---
+
+## Telemetry
+
+`JobsTelemetry` is the protocol used by enqueueing and execution. By default `NullJobsTelemetry` does nothing and requires no optional packages. Install `lauren-jobs[otel]` and pass `OpenTelemetryJobsTelemetry()` as `telemetry=` to `JobsModule.for_root(...)` (also supported by `for_root_async` and `for_testing`). Enqueue captures the active W3C `traceparent` unless explicitly provided; execution creates an OpenTelemetry consumer span with job, queue, attempt, and worker attributes, parented to that trace.
 
 ## `lauren_jobs.testing`
 

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from lauren import LaurenApp, LaurenFactory, Scope, injectable, module
 from lauren.scheduling import ManualClock
@@ -211,7 +211,12 @@ ALL_JOBS = (
 )
 
 
-def build_module(*jobs: type, mode: str = "collect", clock: ManualClock | None = None, **kw: Any) -> type:
+def build_module(
+    *jobs: type,
+    mode: Literal["collect", "immediate"] = "collect",
+    clock: ManualClock | None = None,
+    **kw: Any,
+) -> type:
     """An app module with ``JobsModule.for_testing`` and the standard handlers."""
 
     @module(
@@ -225,7 +230,7 @@ def build_module(*jobs: type, mode: str = "collect", clock: ManualClock | None =
 
 
 @asynccontextmanager
-async def started(module_cls: type) -> AsyncIterator[LaurenApp]:
+async def started(module_cls: type) -> AsyncGenerator[LaurenApp, None]:
     app = LaurenFactory.create(module_cls)
     await app.startup()
     try:

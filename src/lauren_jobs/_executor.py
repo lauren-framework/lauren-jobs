@@ -42,7 +42,9 @@ class Outcome(enum.Enum):
 
 def _qualname(exc: BaseException) -> str:
     cls = type(exc)
-    return f"{cls.__module__}.{cls.__qualname__}" if cls.__module__ != "builtins" else cls.__qualname__
+    return (
+        f"{cls.__module__}.{cls.__qualname__}" if cls.__module__ != "builtins" else cls.__qualname__
+    )
 
 
 def _traceback(exc: BaseException) -> str:
@@ -89,7 +91,7 @@ class JobExecutor:
                 reason="unknown_job",
             )
         try:
-            payload = binding.decode(env.payload)
+            payload = binding.decode(env.payload, env.payload_version)
         except Exception as exc:
             return await self._reject(
                 env,
@@ -101,7 +103,9 @@ class JobExecutor:
             )
 
         async def beat() -> None:
-            self.apply_heartbeat(await rt.backend.heartbeat([env.id], lease=lease, worker_id=worker_id))
+            self.apply_heartbeat(
+                await rt.backend.heartbeat([env.id], lease=lease, worker_id=worker_id)
+            )
 
         ctx = JobContext(
             job_id=env.id,
@@ -128,7 +132,20 @@ class JobExecutor:
             )
         )
         try:
-            await self._invoke(binding, payload, ctx, env, limiter)
+            with rt.telemetry.job_span(
+                "lauren_jobs.execute",
+                {
+                    "messaging.system": "lauren_jobs",
+                    "messaging.destination.name": env.queue,
+                    "job.id": env.id,
+                    "job.name": env.name,
+                    "job.attempt": env.attempt,
+                    "job.max_attempts": env.max_attempts,
+                    "worker.id": worker_id,
+                },
+                env.traceparent,
+            ):
+                await self._invoke(binding, payload, ctx, env, limiter)
         except Exception as exc:
             return await self._failed(binding, env, worker_id, exc, rt.clock.monotonic() - started)
         finally:

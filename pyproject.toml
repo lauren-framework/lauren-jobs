@@ -34,6 +34,11 @@ dependencies = [
     "anyio>=4.0",
 ]
 
+[project.optional-dependencies]
+redis = ["redis>=5.0"]
+postgres = ["asyncpg>=0.29"]
+otel = ["opentelemetry-api>=1.20"]
+
 [project.urls]
 Homepage      = "https://github.com/lauren-framework/lauren-jobs"
 Documentation = "https://lauren-jobs.lauren-py.dev"
