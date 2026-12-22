@@ -20,6 +20,7 @@ from ._adapter import RequestContextAdapter
 from ._backend import JobBackend
 from ._handlers import JobTable
 from ._signals import JobEvent
+from ._telemetry import JobsTelemetry
 
 if TYPE_CHECKING:
     from lauren.context import OperationScope
@@ -28,7 +29,11 @@ if TYPE_CHECKING:
 class ExecutorHost(Protocol):
     """What :class:`~lauren_jobs._executor.JobExecutor` reads from its runtime."""
 
-    rng: random.Random
+    @property
+    def telemetry(self) -> JobsTelemetry: ...
+
+    @property
+    def rng(self) -> random.Random: ...
 
     @property
     def backend(self) -> JobBackend: ...

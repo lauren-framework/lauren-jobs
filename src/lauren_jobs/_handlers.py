@@ -264,7 +264,7 @@ class JobBinding:
     method_name: str
     wants_ctx: bool
     is_async: bool
-    decode: Callable[[bytes], Any]
+    decode: Callable[[bytes, int], Any]
     handler_label: str
 
 
@@ -354,7 +354,7 @@ def compile_table(
                 job=job_type.__qualname__,
             )
         try:
-            decode = compile_decoder(type_compiler, job_type)
+            decode = compile_decoder(type_compiler, job_type, meta.version, meta.upgrades)
         except Exception as exc:
             raise startup_error(
                 JOBS_BAD_PAYLOAD,

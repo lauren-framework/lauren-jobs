@@ -9,42 +9,21 @@ from typing import Any, Literal
 from lauren import module, use_factory, use_value
 from lauren.scheduling import Clock, ManualClock, ServiceContext, SystemClock, hosted_service
 
-from ._adapter import NullRequestContextAdapter, RequestContextAdapter
-from ._backend import JobBackend
-from ._commands import JobsCommands
+from ._adapter import LaurenRequestContextAdapter, RequestContextAdapter
+from ._backend import JobBackend, check_backend_protocol
+from ._commands import JobsAdminCommands, JobsCommands
 from ._errors import JOBS_CONFIG, startup_error
 from ._queue import JobQueue
 from ._registry import JobRegistry
 from ._runtime import JobsRuntime
 from ._settings import BUNDLE_ATTR, JobsBundle, JobsSettings, Workers, check_queue_name
+from ._telemetry import JobsTelemetry, NullJobsTelemetry
 from .backends import InlineJobBackend, MemoryJobBackend
 from .testing import JobsTester
 
-_BACKEND_METHODS = (
-    "push",
-    "fetch",
-    "heartbeat",
-    "complete",
-    "fail",
-    "release",
-    "cancel",
-    "get",
-    "promote_scheduled",
-    "dead",
-    "requeue_dead",
-    "stats",
-)
-
 
 def _check_backend(backend: Any, *, embedded: Workers | None) -> None:
-    missing = [name for name in _BACKEND_METHODS if not callable(getattr(backend, name, None))]
-    if missing:
-        raise startup_error(
-            JOBS_CONFIG,
-            f"JobsModule: backend {backend!r} does not implement the JobBackend protocol "
-            f"(missing: {', '.join(missing)})",
-            missing=missing,
-        )
+    check_backend_protocol(backend)
     if embedded is not None and not getattr(backend, "supports_workers", False):
         raise startup_error(
             JOBS_CONFIG,
@@ -76,14 +55,22 @@ def _settings(
     poll_interval: float,
     clock: Clock,
     request_context: RequestContextAdapter | None,
+    telemetry: JobsTelemetry | None,
     embedded_workers: Workers | None,
+    keep_results: int = 10_000,
 ) -> JobsSettings:
     if embedded_workers is not None and not isinstance(embedded_workers, Workers):
         raise startup_error(
             JOBS_CONFIG,
             f"JobsModule: embedded_workers= must be a Workers(...), got {embedded_workers!r}",
         )
-    adapter = request_context if request_context is not None else NullRequestContextAdapter()
+    if isinstance(keep_results, bool) or not isinstance(keep_results, int) or keep_results < 0:
+        raise startup_error(
+            JOBS_CONFIG,
+            f"JobsModule: keep_results= must be an integer >= 0, got {keep_results!r}",
+            option="keep_results",
+        )
+    adapter = request_context if request_context is not None else LaurenRequestContextAdapter()
     if not (
         callable(getattr(adapter, "capture", None)) and callable(getattr(adapter, "activate", None))
     ):
@@ -97,7 +84,9 @@ def _settings(
         poll_interval=_positive("poll_interval", poll_interval),
         clock=clock,
         request_context=adapter,
+        telemetry=telemetry if telemetry is not None else NullJobsTelemetry(),
         embedded_workers=embedded_workers,
+        keep_results=keep_results,
     )
 
 
@@ -141,7 +130,7 @@ def _assemble(
     @module(
         imports=list(imports),
         providers=providers,
-        exports=[JobQueue, JobRegistry, JobBackend],
+        exports=[JobQueue, JobRegistry, JobBackend, JobsRuntime],
     )
     class _JobsModule:
         pass
@@ -185,7 +174,9 @@ class JobsModule:
         poll_interval: float = 1.0,
         clock: Clock | None = None,
         request_context: RequestContextAdapter | None = None,
+        telemetry: JobsTelemetry | None = None,
         commands: bool = True,
+        keep_results: int = 10_000,
     ) -> type:
         """Return a fully wired ``@module`` for ``imports=[...]``.
 
@@ -199,7 +190,10 @@ class JobsModule:
             poll_interval: Idle sleep of workers started without their own ``Workers``.
             clock: A ``lauren.scheduling.Clock`` for delays, leases and backoff
                 (a ``ManualClock`` in tests); a memory backend adopts it.
-            request_context: An adapter that carries request ids into jobs.
+            request_context: What carries request ids and traces into jobs (default:
+                lauren's own request context; ``NullRequestContextAdapter()`` opts out).
+            telemetry: Tracing hooks, e.g. ``OpenTelemetryJobsTelemetry()`` (default: none).
+            keep_results: How many finished (succeeded or cancelled) jobs stay readable.
             commands: Register the ``jobs:*`` commands (default).
 
         Everything that can be checked without the provider graph is checked here
@@ -218,8 +212,13 @@ class JobsModule:
             poll_interval=poll_interval,
             clock=clock or getattr(chosen, "clock", None) or SystemClock(),
             request_context=request_context,
+            telemetry=telemetry,
             embedded_workers=embedded_workers,
+            keep_results=keep_results,
         )
+        set_keep_results = getattr(chosen, "set_keep_results", None)
+        if callable(set_keep_results):
+            set_keep_results(settings.keep_results)
         return _assemble(
             registry=JobRegistry(jobs, default_queue=settings.default_queue),
             settings=settings,
@@ -243,7 +242,9 @@ class JobsModule:
         poll_interval: float = 1.0,
         clock: Clock | None = None,
         request_context: RequestContextAdapter | None = None,
+        telemetry: JobsTelemetry | None = None,
         commands: bool = True,
+        keep_results: int = 10_000,
     ) -> type:
         """Like :meth:`for_root`, but the backend is built by a (sync or async) factory through DI.
 
@@ -259,7 +260,9 @@ class JobsModule:
             poll_interval=poll_interval,
             clock=clock or SystemClock(),
             request_context=request_context,
+            telemetry=telemetry,
             embedded_workers=embedded_workers,
+            keep_results=keep_results,
         )
         if not callable(backend_factory):
             raise startup_error(
@@ -285,6 +288,8 @@ class JobsModule:
         clock: Clock | None = None,
         mode: Literal["collect", "immediate"] = "collect",
         default_queue: str = "default",
+        telemetry: JobsTelemetry | None = None,
+        keep_results: int = 10_000,
     ) -> type:
         """A module for tests: an inline backend plus a :class:`~lauren_jobs.testing.JobsTester`.
 
@@ -303,8 +308,13 @@ class JobsModule:
             poll_interval=1.0,
             clock=manual,
             request_context=None,
+            telemetry=telemetry,
             embedded_workers=None,
+            keep_results=keep_results,
         )
+        set_keep_results = getattr(backend, "set_keep_results", None)
+        if callable(set_keep_results):
+            set_keep_results(settings.keep_results)
         return _assemble(
             registry=JobRegistry(jobs, default_queue=settings.default_queue),
             settings=settings,
@@ -313,3 +323,21 @@ class JobsModule:
             commands=True,
             testing=True,
         )
+
+
+class JobsAdminModule:
+    """Add operational admin commands to an existing jobs module without creating a backend.
+
+    Use ``JobsAdminModule.for_root(jobs_module)`` alongside the supplied JobsModule in
+    your application's imports; it contributes only ``jobs:purge-dead``.
+    """
+
+    @classmethod
+    def for_root(cls, jobs_module: type) -> type:
+        @module(imports=[jobs_module], providers=[JobsAdminCommands])
+        class _JobsAdminModule:
+            pass
+
+        _JobsAdminModule.__name__ = "JobsAdminModule"
+        _JobsAdminModule.__qualname__ = "JobsAdminModule"
+        return _JobsAdminModule

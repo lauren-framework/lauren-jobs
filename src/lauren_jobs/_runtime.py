@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import random
+import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -28,14 +29,17 @@ from lauren.scheduling import Clock
 from lauren.signals import LifecycleEvent, SignalBus, StartupBegin, get_default_bus
 
 from ._adapter import RequestContextAdapter
-from ._backend import JobBackend
-from ._errors import JOBS_CONFIG, startup_error
+from ._backend import JobBackend, check_backend_protocol
+from ._codec import encode_payload
+from ._errors import JOBS_BAD_SCHEDULE, JOBS_CONFIG, startup_error
 from ._executor import JobExecutor
 from ._handlers import JobTable, compile_table
 from ._registry import JobRegistry
+from ._schedule import GRACE, Schedule, get_schedule
 from ._settings import BUNDLE_ATTR, JobsBundle, JobsSettings, Workers
-from ._signals import JobEvent
-from ._types import JobRecord
+from ._signals import JobEnqueued, JobEvent
+from ._telemetry import JobsTelemetry
+from ._types import JobEnvelope, JobRecord
 from ._worker import WorkerOptions, WorkerReport, WorkerSupervisor
 
 if TYPE_CHECKING:
@@ -43,7 +47,10 @@ if TYPE_CHECKING:
     from lauren.context import OperationScope
     from lauren.logging import Logger
 
+
 _DRAIN_LIMIT = 10_000
+#: Seconds without a renewal after which another process may take over scheduling.
+_MIN_LEADER_TTL = 15.0
 
 
 def bundle_of(app: LaurenApp) -> JobsBundle:
@@ -103,6 +110,8 @@ class JobsRuntime:
         self._draining = False
         self.rng = random.Random()
         self.executor = JobExecutor(self)
+        self._scheduler_task: asyncio.Task[None] | None = None
+        self._scheduler_token = uuid.uuid4().hex
 
     # -- wiring ----------------------------------------------------------
 
@@ -121,6 +130,10 @@ class JobsRuntime:
     @property
     def clock(self) -> Clock:
         return self._settings.clock
+
+    @property
+    def telemetry(self) -> JobsTelemetry:
+        return self._settings.telemetry
 
     @property
     def adapter(self) -> RequestContextAdapter:
@@ -166,12 +179,19 @@ class JobsRuntime:
 
     def _attach(self, app: LaurenApp) -> None:
         self._app = app
+        bind = getattr(self.adapter, "bind", None)
+        if callable(bind):
+            bind(app)
 
     # -- lifecycle -------------------------------------------------------
 
     @post_construct
     async def _start(self) -> None:
         app = self.app
+        check_backend_protocol(self._backend)  # for_root_async could not check it earlier
+        use_clock = getattr(self._backend, "use_clock", None)
+        if callable(use_clock):
+            use_clock(self.clock)
         embedded = self._settings.embedded_workers
         if embedded is not None and not getattr(self._backend, "supports_workers", False):
             label = getattr(self._backend, "name", type(self._backend).__name__)
@@ -181,28 +201,133 @@ class JobsRuntime:
                 "backend cannot serve long-running workers; use the memory backend (or a shared one)",
             )
         self._table = validate_jobs(app)
-        for binding in self._table.bindings:
-            if binding.meta.unique is not None:
-                self.log_warn(
-                    f"job {binding.name!r} declares unique=, which lauren-jobs 0.1.0 does not enforce "
-                    "(duplicates are NOT suppressed until the Redis backend ships)",
-                    job=binding.name,
-                )
+        set_keep_results = getattr(self._backend, "set_keep_results", None)
+        if callable(set_keep_results):
+            set_keep_results(self._settings.keep_results)
+        has_schedules = self._validate_schedules()
         startup = getattr(self._backend, "startup", None)
         if callable(startup):
             result = startup()
             if isinstance(result, Awaitable):
                 await result
 
+        if has_schedules:
+            self._scheduler_task = asyncio.create_task(
+                self._scheduler_loop(), name="lauren-jobs.scheduler"
+            )
+
     @pre_destruct
     async def _stop(self) -> None:
+        if self._scheduler_task is not None:
+            self._scheduler_task.cancel()
+            await asyncio.gather(self._scheduler_task, return_exceptions=True)
+            self._scheduler_task = None
+            try:  # hand leadership over at once instead of after the lease runs out
+                await self._backend.release_scheduler_lease(self._scheduler_token)
+            except Exception as exc:
+                self.log_error(f"releasing the scheduler lease failed: {exc!r}")
         for supervisor in list(self._supervisors):
             supervisor.request_stop()
+        # Running jobs still have to report their outcome: close the backend after them.
+        await asyncio.gather(
+            *(supervisor.wait_stopped() for supervisor in list(self._supervisors)),
+            return_exceptions=True,
+        )
         close = getattr(self._backend, "aclose", None)
         if callable(close):
             result = close()
             if isinstance(result, Awaitable):
                 await result
+
+    async def _scheduler_loop(self) -> None:
+        """Poll recurring schedules while holding the backend's scheduler lease."""
+        schedules = [
+            (cls, definition)
+            for cls in self._registry
+            if (definition := get_schedule(cls)) is not None
+        ]
+        ttl = max(_MIN_LEADER_TTL, self._settings.poll_interval * 3)
+        while True:
+            try:
+                # The holder re-acquires (extends) its own lease; everybody else is refused.
+                if await self._backend.acquire_scheduler_lease(self._scheduler_token, ttl=ttl):
+                    for cls, definition in schedules:
+                        try:
+                            await self._run_schedule(cls, definition, ttl)
+                        except Exception as exc:  # one broken schedule must not stop the others
+                            self.log_error(
+                                f"schedule of job {self._registry.meta_for(cls).name!r} failed: {exc!r}"
+                            )
+            except Exception as exc:  # the backend is unreachable: keep trying
+                self.log_error(f"the job scheduler could not reach its backend: {exc!r}")
+            await asyncio.sleep(self._settings.poll_interval)
+
+    async def _run_schedule(self, cls: type, definition: Schedule, ttl: float) -> None:
+        """Enqueue the newest due occurrence of one schedule, if any."""
+        backend, token = self._backend, self._scheduler_token
+        meta = self._registry.meta_for(cls)
+        identity = f"{meta.name}:{cls.__module__}.{cls.__qualname__}"
+        now = self.clock.now()
+        cursor = await backend.get_schedule_cursor(identity)
+        due = definition.latest_due(cursor, now)
+        if due is None:
+            if cursor is None:  # first sight of a cron schedule: count occurrences from here on
+                await backend.advance_schedule_cursor(identity, now, token)
+            return
+        if now - due > GRACE:
+            self.log_warn(
+                f"job {meta.name!r}: skipped the occurrence of {due.isoformat()} (too old)"
+            )
+            await backend.advance_schedule_cursor(identity, due, token)
+            return
+        if not await backend.renew_scheduler_lease(token, ttl=ttl):
+            return  # another process leads now; the backend would refuse the write anyway
+        envelope = JobEnvelope(
+            id=uuid.uuid4().hex,
+            name=meta.name,
+            queue=self._registry.queue_for(cls),
+            payload=encode_payload(cls()),
+            payload_version=meta.version,
+            max_concurrency=meta.max_concurrency,
+            enqueued_at=now,
+            max_attempts=meta.max_attempts,
+            priority=meta.priority,
+            run_at=due,
+            lease=meta.lease,
+        )
+        if await backend.persist_schedule_occurrence(identity, due, envelope, token):
+            await self.emit(
+                JobEnqueued(
+                    job_id=envelope.id, name=envelope.name, queue=envelope.queue, run_at=due
+                )
+            )
+            self.wake()
+
+    def _validate_schedules(self) -> bool:
+        """``True`` when a registered job is scheduled; ``StartupError`` for one that can never run."""
+        found = False
+        for cls in self._registry:
+            definition = get_schedule(cls)
+            if definition is None:
+                continue
+            found = True
+            name = self._registry.meta_for(cls).name
+            try:
+                encode_payload(cls())
+            except Exception as exc:
+                raise startup_error(
+                    JOBS_BAD_SCHEDULE,
+                    f"job {name!r} has a schedule, so {cls.__qualname__}() must work without "
+                    f"arguments and serialise: {exc!r}",
+                    job=name,
+                ) from exc
+            try:
+                definition.next_after(self.clock.now())
+            except ValueError as exc:
+                raise startup_error(
+                    JOBS_BAD_SCHEDULE, f"job {name!r}: {exc} ({definition.cron!r})", job=name
+                ) from exc
+        return found
 
     # -- logging and signals ---------------------------------------------
 
@@ -334,17 +459,20 @@ class JobsRuntime:
         """Requeue dead jobs: the given ``ids``, or every dead job of ``name`` (or all of them)."""
         if ids:
             return await self._backend.requeue_dead(ids)
-        pending: list[str] = []
+        seen: set[str] = set()
+        total = 0
         while True:
             batch = await self._backend.dead(name=name, limit=500)
-            fresh = [r.id for r in batch if r.id not in pending]
+            fresh = [r.id for r in batch if r.id not in seen]
             if not fresh:
                 break
-            pending.extend(fresh)
-            if await self._backend.requeue_dead(fresh) == 0:  # pragma: no cover - defensive
+            seen.update(fresh)
+            requeued = await self._backend.requeue_dead(fresh)
+            total += requeued
+            if requeued == 0:  # pragma: no cover - defensive
                 break
         self.wake()
-        return len(pending)
+        return total
 
     async def stats(self, queue: str | None = None) -> dict[str, dict[str, int]]:
         raw = await self._backend.stats(queue)

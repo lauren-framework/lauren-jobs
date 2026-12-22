@@ -45,7 +45,7 @@ def test_envelope_wire_round_trip() -> None:
     )
     wire = env.to_wire()
     body = json.loads(wire)
-    assert set(body) == {"v", "id", "name", "payload", "meta"}
+    assert set(body) == {"v", "id", "name", "payload", "payload_version", "max_concurrency", "meta"}
     assert body["payload"] == {"a": [1, "é"]}
     assert body["meta"]["request_id"] == "r" and body["meta"]["traceparent"] == "00-x-y-01"
     back = JobEnvelope.from_wire(wire)

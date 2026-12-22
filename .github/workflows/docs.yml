@@ -2,7 +2,7 @@ name: docs
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "dev"]
   pull_request:
     paths:
       - "docs/**"
@@ -43,13 +43,15 @@ jobs:
           retention-days: 14
       # Keep the Pages artifact separate from the downloadable CI artifact.
       - name: Upload Pages artifact
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        # Skipped until GitHub Pages is enabled in the repository settings.
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.has_pages
         uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa  # v3
         with:
           path: site/
 
   deploy:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    # Skipped until GitHub Pages is enabled in the repository settings.
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.has_pages
     needs: docs
     runs-on: ubuntu-latest
     timeout-minutes: 10

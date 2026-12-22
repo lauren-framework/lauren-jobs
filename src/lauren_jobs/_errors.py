@@ -28,7 +28,7 @@ JOBS_AMBIGUOUS_HANDLER = "jobs_ambiguous_handler"
 JOBS_BAD_HANDLER_SIGNATURE = "jobs_bad_handler_signature"
 #: A payload type cannot produce a decoder.
 JOBS_BAD_PAYLOAD = "jobs_bad_payload"
-#: A schedule (cron / timezone) is invalid. Reserved: recurring schedules ship in 0.2.0.
+#: A schedule can never run: its payload needs arguments or the cron never matches.
 JOBS_BAD_SCHEDULE = "jobs_bad_schedule"
 #: Any other configuration problem (workers, lease, backend capabilities, wiring).
 JOBS_CONFIG = "jobs_config"

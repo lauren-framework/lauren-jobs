@@ -8,7 +8,7 @@ Complete API reference for `lauren_jobs`.
 ### `job`
 
 ```python
-def job(*args: 'Any', name: 'str | None' = None, queue: 'str | None' = None, max_attempts: 'int' = 3, backoff: 'Backoff | None' = None, timeout: 'float | timedelta | None' = None, unique: 'Unique | None' = None, priority: 'int' = 0, retry_on: 'type[Exception] | tuple[type[Exception], ...]' = (<class 'Exception'>,), discard_on: 'type[Exception] | tuple[type[Exception], ...]' = (), lease: 'float | timedelta | None' = None) -> 'Callable[[C], C]'
+def job(*args: 'Any', name: 'str | None' = None, queue: 'str | None' = None, max_attempts: 'int' = 3, backoff: 'Backoff | None' = None, timeout: 'float | timedelta | None' = None, unique: 'Unique | None' = None, priority: 'int' = 0, retry_on: 'type[Exception] | tuple[type[Exception], ...]' = (<class 'Exception'>,), discard_on: 'type[Exception] | tuple[type[Exception], ...]' = (), lease: 'float | timedelta | None' = None, version: 'int' = 1, upgrades: 'dict[int, Callable[[Any], Any]] | None' = None, max_concurrency: 'int | None' = None) -> 'Callable[[C], C]'
 ```
 
 Mark a payload class as a durable job.
@@ -33,8 +33,8 @@ pydantic model); the handler is an ``@on_job`` method on an ``@injectable``::
 * ``lease`` overrides the worker lease for long jobs.
 * ``priority``: higher runs first within a queue.
 
-Must be called with parentheses. ``unique=`` is validated but not yet
-enforced (see :class:`Unique`).
+Must be called with parentheses. ``unique=`` is enforced atomically by
+supporting backends; see :class:`Unique`.
 
 
 ### `on_job`
@@ -61,10 +61,37 @@ handler per job type is allowed; this is checked, with the rest of the
 wiring, at startup. Must be called with the job class.
 
 
+### `schedule`
+
+```python
+def schedule(*, cron: 'str | None' = None, every: 'timedelta | float | int | None' = None, tz: 'str' = 'UTC') -> 'Any'
+```
+
+Decorator sugar attaching a Schedule definition to a payload class.
+
+
+### `get_schedule`
+
+```python
+def get_schedule(cls: 'Any') -> 'Schedule | None'
+```
+
+Return schedule metadata declared directly on a class, never inherited.
+
+
+### `Schedule`
+
+```python
+class Schedule(payload: 'Any', cron: 'str | None' = None, tz: 'str' = 'UTC', every: 'timedelta | float | int | None' = None) -> None
+```
+
+A recurring payload definition, using either five-field cron or an interval.
+
+
 ### `JobMeta`
 
 ```python
-class JobMeta(name: 'str', queue: 'str | None', max_attempts: 'int', backoff: 'Backoff', timeout: 'float | None', unique: 'Unique | None', priority: 'int', retry_on: 'tuple[type[Exception], ...]', discard_on: 'tuple[type[Exception], ...]', lease: 'float | None') -> None
+class JobMeta(name: 'str', queue: 'str | None', max_attempts: 'int', backoff: 'Backoff', timeout: 'float | None', unique: 'Unique | None', priority: 'int', retry_on: 'tuple[type[Exception], ...]', discard_on: 'tuple[type[Exception], ...]', lease: 'float | None', version: 'int' = 1, upgrades: 'tuple[tuple[int, Callable[[Any], Any]], ...]' = (), max_concurrency: 'int | None' = None) -> None
 ```
 
 Everything ``@job(...)`` recorded about a payload class.
@@ -88,13 +115,11 @@ class Unique(key: 'Callable[[Any], str]', ttl: 'timedelta', on_conflict: "Litera
 De-duplication policy for a job type: ``unique=Unique(key=..., ttl=...)``.
 
 ``key`` maps a payload to a string; two jobs with the same name and key
-within ``ttl`` are duplicates. ``on_conflict`` is ``"ignore"`` (return the
-existing job) or ``"reject"`` (raise).
+within ``ttl`` are duplicates, including already-finished jobs until expiry.
+TTL starts when the backend successfully accepts the first enqueue. ``ignore``
+returns the existing job reference; ``reject`` raises ``ValueError``.
 
-The type is accepted and validated in 0.1.0 and the key is recorded on the
-envelope, but enforcement ships with the Redis backend in 0.2.0: until then
-duplicates are **not** suppressed, and startup logs a warning for every job
-that declares ``unique=``.
+Atomic enforcement is provided by backends implementing ``push_unique``.
 
 
 ### `Backoff`
@@ -219,7 +244,7 @@ What ``JobQueue.enqueue`` returns: enough to look the job up later.
 ### `JobRecord`
 
 ```python
-class JobRecord(id: 'str', name: 'str', queue: 'str', state: 'JobState', attempt: 'int', max_attempts: 'int', priority: 'int', enqueued_at: 'datetime', run_at: 'datetime | None', started_at: 'datetime | None', finished_at: 'datetime | None', last_error: 'JobError | None', worker_id: 'str | None', lease_expires_at: 'datetime | None', cancel_requested: 'bool', payload_json: 'bytes', result: 'bytes | None' = None, request_id: 'str | None' = None, traceparent: 'str | None' = None, payload: 'Any' = None) -> None
+class JobRecord(id: 'str', name: 'str', queue: 'str', state: 'JobState', attempt: 'int', max_attempts: 'int', priority: 'int', enqueued_at: 'datetime', run_at: 'datetime | None', started_at: 'datetime | None', finished_at: 'datetime | None', last_error: 'JobError | None', worker_id: 'str | None', lease_expires_at: 'datetime | None', cancel_requested: 'bool', payload_json: 'bytes', result: 'bytes | None' = None, request_id: 'str | None' = None, traceparent: 'str | None' = None, payload: 'Any' = None, payload_version: 'int' = 1) -> None
 ```
 
 A job as a backend (or ``JobQueue.get``) reports it.
@@ -307,10 +332,22 @@ The module exports :class:`~lauren_jobs.JobQueue`, :class:`~lauren_jobs.JobRegis
 and the ``JobBackend``. Import it **once** per app.
 
 
+### `JobsAdminModule`
+
+```python
+class JobsAdminModule()
+```
+
+Add operational admin commands to an existing jobs module without creating a backend.
+
+Use ``JobsAdminModule.for_root(jobs_module)`` alongside the supplied JobsModule in
+your application's imports; it contributes only ``jobs:purge-dead``.
+
+
 ### `JobsSettings`
 
 ```python
-class JobsSettings(default_queue: 'str', lease: 'float', poll_interval: 'float', clock: 'Clock', request_context: 'RequestContextAdapter', embedded_workers: 'Workers | None' = None) -> None
+class JobsSettings(default_queue: 'str', lease: 'float', poll_interval: 'float', clock: 'Clock', request_context: 'RequestContextAdapter', telemetry: 'JobsTelemetry' = <factory>, embedded_workers: 'Workers | None' = None, keep_results: 'int' = 10000) -> None
 ```
 
 The resolved options of one ``JobsModule`` (an injectable value; read-only).
@@ -397,7 +434,7 @@ class JobTable(bindings: 'Iterable[JobBinding]') -> 'None'
 ### `JobBinding`
 
 ```python
-class JobBinding(name: 'str', job_type: 'type', meta: 'JobMeta', queue: 'str', token: 'Any', method_name: 'str', wants_ctx: 'bool', is_async: 'bool', decode: 'Callable[[bytes], Any]', handler_label: 'str') -> None
+class JobBinding(name: 'str', job_type: 'type', meta: 'JobMeta', queue: 'str', token: 'Any', method_name: 'str', wants_ctx: 'bool', is_async: 'bool', decode: 'Callable[[bytes, int], Any]', handler_label: 'str') -> None
 ```
 
 Everything the worker needs to run one job type, compiled at startup.
@@ -466,7 +503,7 @@ inline test backend says ``False``).
 ### `JobEnvelope`
 
 ```python
-class JobEnvelope(id: 'str', name: 'str', queue: 'str', payload: 'bytes', enqueued_at: 'datetime', max_attempts: 'int' = 1, priority: 'int' = 0, run_at: 'datetime | None' = None, attempt: 'int' = 0, unique_key: 'str | None' = None, request_id: 'str | None' = None, traceparent: 'str | None' = None, lease: 'float | None' = None, v: 'int' = 1) -> None
+class JobEnvelope(id: 'str', name: 'str', queue: 'str', payload: 'bytes', enqueued_at: 'datetime', max_attempts: 'int' = 1, priority: 'int' = 0, run_at: 'datetime | None' = None, attempt: 'int' = 0, unique_key: 'str | None' = None, request_id: 'str | None' = None, traceparent: 'str | None' = None, lease: 'float | None' = None, unique_ttl: 'float | None' = None, unique_on_conflict: 'str' = 'ignore', v: 'int' = 1, payload_version: 'int' = 1, max_concurrency: 'int | None' = None) -> None
 ```
 
 The unit a backend stores and hands to workers.
@@ -529,6 +566,36 @@ the job (retry or dead) and logged; it is never raised into ``enqueue``.
 
 It does not support long-running workers (``supports_workers`` is ``False``),
 and every envelope ever pushed is kept in :attr:`history` for assertions.
+
+
+#### `RedisJobBackend`
+
+```python
+class RedisJobBackend(client: 'Any' = None, *, url: 'str | None' = None, namespace: 'str' = 'lauren-jobs') -> 'None'
+```
+
+A durable, shared backend on Redis 6.2 or newer; pass a ``redis.asyncio.Redis`` client or a ``url``.
+
+A client created from ``url`` is closed with the app; an injected ``client``
+stays yours. ``namespace`` prefixes every key, so several apps can share one
+database. Durability is Redis's own: enable AOF persistence and use
+``maxmemory-policy noeviction``, or jobs can be lost by Redis itself.
+
+
+#### `PostgresJobBackend`
+
+```python
+class PostgresJobBackend(pool: 'Any' = None, *, dsn: 'str | None' = None, table: 'str' = 'lauren_jobs', create_tables: 'bool' = True) -> 'None'
+```
+
+A durable, shared backend on PostgreSQL 14 or newer; pass an ``asyncpg`` pool or a ``dsn``.
+
+A pool created from ``dsn`` is closed with the app; an injected ``pool`` stays
+yours. ``table`` names the job table; ``<table>_unique`` and
+``<table>_scheduler`` sit beside it, so apps using different tables are fully
+independent. The tables are created on first use. Pass ``create_tables=False``
+when the application role may not run DDL, and apply :meth:`schema_sql` from a
+migration instead.
 
 
 ## Signals
@@ -599,7 +666,30 @@ class JobCancelled(timestamp: 'float' = <factory>, job_id: 'str' = '', name: 'st
 The job was cancelled before it finished.
 
 
-## Request-context seam
+## Request context
+
+
+### `LaurenRequestContextAdapter`
+
+```python
+class LaurenRequestContextAdapter() -> 'None'
+```
+
+The default adapter: lauren's request context (``kind="job"`` while a job runs).
+
+``capture`` reads the request id and trace of the current
+:class:`lauren.RequestContext`. ``activate`` opens
+``app.context_scope("job", ...)`` with them; a job enqueued outside a request
+gets a fresh request id on first use.
+
+
+### `NullRequestContextAdapter`
+
+```python
+class NullRequestContextAdapter()
+```
+
+Opts out: captures nothing, activates nothing.
 
 
 ### `RequestContextAdapter`
@@ -610,23 +700,52 @@ class RequestContextAdapter(*args, **kwargs)
 
 Reads correlation data at enqueue time and re-establishes it around a job run.
 
+An adapter with a ``bind(app)`` method is given the app when it starts.
+
 
 ### `RequestMeta`
 
 ```python
-class RequestMeta(request_id: 'str | None' = None, traceparent: 'str | None' = None) -> None
+class RequestMeta(request_id: 'str | None' = None, traceparent: 'str | None' = None, job_name: 'str | None' = None, handler: 'str | None' = None) -> None
 ```
 
 The correlation data a job carries from the request that enqueued it.
 
+``job_name`` and ``handler`` describe the running job; they are set for
+``activate`` only.
 
-### `NullRequestContextAdapter`
+
+## Telemetry
+
+
+### `JobsTelemetry`
 
 ```python
-class NullRequestContextAdapter()
+class JobsTelemetry(*args, **kwargs)
 ```
 
-The default adapter: captures nothing, activates nothing.
+Tracer operations used by the queue and executor.
+
+
+### `NullJobsTelemetry`
+
+```python
+class NullJobsTelemetry()
+```
+
+No-op default; importing lauren_jobs does not require OpenTelemetry.
+
+
+### `OpenTelemetryJobsTelemetry`
+
+```python
+class OpenTelemetryJobsTelemetry(*, tracer_name: 'str' = 'lauren_jobs') -> 'None'
+```
+
+Bridge job enqueue and execution to the OpenTelemetry API.
+
+Requires ``lauren-jobs[otel]``. The parent trace is propagated using W3C
+``traceparent``; execution spans include stable job identity attributes.
 
 
 ## Test helpers (`lauren_jobs.testing`)

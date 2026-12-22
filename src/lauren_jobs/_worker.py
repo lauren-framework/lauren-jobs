@@ -147,6 +147,11 @@ class WorkerSupervisor:
         self._limiter: anyio.CapacityLimiter | None = None
         self._report = WorkerReport()
         self._executor: JobExecutor = runtime.executor
+        self._attempts: dict[str, int] = {}
+        self._entered: set[asyncio.Task[None]] = set()
+        self._beat_interval = options.lease / _HEARTBEAT_DIVISOR
+        self._beat_now: asyncio.Event | None = None
+        self._stopped = asyncio.Event()
 
     # -- control ---------------------------------------------------------
 
@@ -190,6 +195,8 @@ class WorkerSupervisor:
         rt = self._rt
         self._loop = asyncio.get_running_loop()
         self._wake = asyncio.Event()
+        self._beat_now = asyncio.Event()
+        self._stopped.clear()
         if self._opts.thread_limit is not None:
             self._limiter = anyio.CapacityLimiter(self._opts.thread_limit)
         rt.register_supervisor(self)
@@ -199,7 +206,8 @@ class WorkerSupervisor:
                 fetched = await self._poll()
                 if self._stopping:
                     break
-                if self._opts.stop_when_empty and not fetched and not self._inflight:
+                # None: the backend could not be asked, which is not the same as "empty".
+                if self._opts.stop_when_empty and fetched == 0 and not self._inflight:
                     break
                 if not fetched:
                     await self._idle()
@@ -210,14 +218,20 @@ class WorkerSupervisor:
                 beats.cancel()
                 await asyncio.gather(beats, return_exceptions=True)
                 rt.unregister_supervisor(self)
+                self._stopped.set()
         return self._report
+
+    async def wait_stopped(self) -> None:
+        """Wait until a :meth:`run` in progress has drained and returned."""
+        await self._stopped.wait()
 
     async def _idle(self) -> None:
         assert self._wake is not None
         await wait_event_or_sleep(self._rt.clock, self._wake, self._opts.poll_interval)
         self._wake.clear()
 
-    async def _poll(self) -> int:
+    async def _poll(self) -> int | None:
+        """Start what can run now; how many jobs that was, or ``None`` when the backend failed."""
         rt = self._rt
         free = self._opts.concurrency - len(self._inflight)
         try:
@@ -231,19 +245,35 @@ class WorkerSupervisor:
             raise
         except Exception as exc:
             rt.log_error(f"worker {self.worker_id}: polling the backend failed: {exc!r}")
-            return 0
+            return None
         for env in envelopes:
+            self._keep_alive_for(env)
+            # This worker may win back a job whose lease it lost earlier: the newest attempt owns it.
+            self._attempts[env.id] = env.attempt
             task = asyncio.ensure_future(self._run_one(env))
             self._inflight[task] = env.id
             task.add_done_callback(self._finished)
         return len(envelopes)
 
     def _finished(self, task: asyncio.Task[None]) -> None:
-        self._inflight.pop(task, None)
+        job_id = self._inflight.pop(task, None)
+        self._entered.discard(task)
+        if job_id is not None and job_id not in self._inflight.values():
+            self._attempts.pop(job_id, None)
         self.wake()
+
+    def _keep_alive_for(self, env: JobEnvelope) -> None:
+        """Beat often enough for a job whose own ``lease`` is shorter than the worker's."""
+        if env.lease is not None and env.lease / _HEARTBEAT_DIVISOR < self._beat_interval:
+            self._beat_interval = env.lease / _HEARTBEAT_DIVISOR
+            if self._beat_now is not None:
+                self._beat_now.set()
 
     async def _run_one(self, env: JobEnvelope) -> None:
         rt = self._rt
+        task = asyncio.current_task()
+        if task is not None:
+            self._entered.add(task)
         try:
             await self._executor.execute(
                 env, worker_id=self.worker_id, lease=self._opts.lease, limiter=self._limiter
@@ -251,12 +281,8 @@ class WorkerSupervisor:
             self._report.processed += 1
         except asyncio.CancelledError:
             # The drain gave up on this job: hand the lease back so it is retried elsewhere.
-            try:
-                self._report.released += await rt.backend.release(
-                    [env.id], worker_id=self.worker_id
-                )
-            except Exception as exc:
-                rt.log_error(f"worker {self.worker_id}: releasing job {env.id} failed: {exc!r}")
+            if self._attempts.get(env.id) == env.attempt:
+                await self._release(env.id)
             raise
         except Exception as exc:
             rt.log_error(
@@ -264,12 +290,22 @@ class WorkerSupervisor:
                 job_id=env.id,
             )
 
+    async def _release(self, job_id: str) -> None:
+        try:
+            self._report.released += await self._rt.backend.release(
+                [job_id], worker_id=self.worker_id
+            )
+        except Exception as exc:
+            self._rt.log_error(f"worker {self.worker_id}: releasing job {job_id} failed: {exc!r}")
+
     async def _heartbeats(self) -> None:
         rt = self._rt
-        interval = self._opts.lease / _HEARTBEAT_DIVISOR
+        assert self._beat_now is not None
         while True:
-            await rt.clock.sleep(interval)
-            ids = list(self._inflight.values())
+            if await wait_event_or_sleep(rt.clock, self._beat_now, self._beat_interval):
+                self._beat_now.clear()  # a shorter lease arrived: start over with its interval
+                continue
+            ids = list(dict.fromkeys(self._inflight.values()))
             if not ids:
                 continue
             try:
@@ -289,6 +325,10 @@ class WorkerSupervisor:
             return
         _, still_running = await asyncio.wait(pending, timeout=self._opts.drain_timeout)
         if still_running:
+            # A task cancelled before its first step never runs, so nobody would release its lease.
+            unstarted = [self._inflight[t] for t in still_running if t not in self._entered]
             for task in still_running:
                 task.cancel()
             await asyncio.gather(*still_running, return_exceptions=True)
+            for job_id in unstarted:
+                await self._release(job_id)

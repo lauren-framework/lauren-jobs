@@ -1,6 +1,5 @@
 site_name: "lauren-jobs"
 site_description: "Durable background jobs for the Lauren framework: typed payloads, DI-aware handlers, retries, leases and pluggable backends"
-site_url: "https://lauren-jobs.lauren-py.dev"
 repo_url: "https://github.com/lauren-framework/lauren-jobs"
 repo_name: "lauren-framework/lauren-jobs"
 edit_uri: edit/main/docs/
@@ -103,7 +102,5 @@ extra:
   social:
     - icon: fontawesome/brands/github
       link: "https://github.com/lauren-framework/lauren-jobs"
-  version:
-    provider: mike
 
-copyright: "Copyright &copy; 2025 Lauren Contributors"
+copyright: "Copyright &copy; Lauren Contributors"

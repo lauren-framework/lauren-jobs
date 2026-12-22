@@ -11,7 +11,8 @@ Everything below is importable from `lauren_jobs` (the test helpers from `lauren
 | `on_job` | Method decorator binding a handler on an `@injectable` to a job type |
 | `JobMeta`, `OnJobMeta` | The metadata the two decorators attach |
 | `Backoff` | `Backoff.exponential(...)` / `Backoff.fixed(...)` retry spacing |
-| `Unique` | De-duplication policy (accepted, not enforced in 0.1.0) |
+| `Unique` | De-duplication policy, enforced atomically by the backend |
+| `schedule`, `Schedule`, `get_schedule` | Recurring jobs: cron or interval |
 | `JobContext` | Handler's view of its execution: attempt, ids, `heartbeat()`, `cancelled` |
 | `RetryJob`, `DiscardJob`, `JobTimeoutError` | Control flow from handlers |
 
@@ -19,7 +20,7 @@ Everything below is importable from `lauren_jobs` (the test helpers from `lauren
 
 | Symbol | Description |
 |---|---|
-| `JobQueue` | `enqueue`, `enqueue_many`, `get`, `cancel` |
+| `JobQueue` | `enqueue`, `enqueue_many`, `get`, `cancel`, `wait` |
 | `JobRef`, `JobRecord` | What `enqueue` returns and what `get` reports |
 | `JobState`, `JobError`, `JobErrorCode` | States and error summaries |
 | `JobRegistry` | The validated allow-list of job types |
@@ -29,6 +30,7 @@ Everything below is importable from `lauren_jobs` (the test helpers from `lauren
 | Symbol | Description |
 |---|---|
 | `JobsModule` | `for_root`, `for_root_async`, `for_testing` |
+| `JobsAdminModule` | Adds the `jobs:purge-dead` command |
 | `JobsSettings`, `Workers` | Resolved module options; worker pool options |
 | `validate_jobs` | Validate bindings on a built, not yet started app |
 | `attach_signals` | Attach the runtime listener to a custom `SignalBus` |
@@ -47,16 +49,23 @@ Everything below is importable from `lauren_jobs` (the test helpers from `lauren
 |---|---|
 | `JobBackend` | The backend protocol |
 | `JobEnvelope`, `HeartbeatResult` | Wire types between runtime and backend |
-| `MemoryJobBackend`, `InlineJobBackend` | The 0.1.0 backends |
+| `MemoryJobBackend`, `InlineJobBackend` | In-process backends |
+| `lauren_jobs.backends.redis.RedisJobBackend` | Redis (`lauren-jobs[redis]`) |
+| `lauren_jobs.backends.postgres.PostgresJobBackend` | PostgreSQL (`lauren-jobs[postgres]`) |
 
 ## Signals
 
 `JobEvent` (base), `JobEnqueued`, `JobStarted`, `JobSucceeded`, `JobFailed`, `JobDead`, `JobCancelled`.
 
-## Request-context seam
+## Request context
 
-`RequestContextAdapter`, `RequestMeta`, `NullRequestContextAdapter`: no-op today; plugs in when core ships a
-request-context API.
+`LaurenRequestContextAdapter` (the default) carries lauren's request id and trace into the job.
+`NullRequestContextAdapter` turns that off; `RequestContextAdapter` and `RequestMeta` are the protocol.
+
+## Telemetry
+
+`OpenTelemetryJobsTelemetry` (`lauren-jobs[otel]`) creates a consumer span per execution.
+`NullJobsTelemetry` is the default; `JobsTelemetry` is the protocol.
 
 ## Test helpers
 
@@ -65,10 +74,10 @@ request-context API.
 ## Startup error reasons
 
 `StartupError.detail["reason"]`: `jobs_unregistered_type`, `jobs_duplicate_name`, `jobs_missing_handler`,
-`jobs_ambiguous_handler`, `jobs_bad_handler_signature`, `jobs_bad_payload`, `jobs_bad_schedule`
-(reserved for 0.2.0), `jobs_config`.
+`jobs_ambiguous_handler`, `jobs_bad_handler_signature`, `jobs_bad_payload`, `jobs_bad_schedule`,
+`jobs_config`.
 
 ## Command line
 
-`python -m lauren_jobs work TARGET`, and the `jobs:work`, `jobs:status`, `jobs:dead`, `jobs:retry-dead`
-and `jobs:cancel` commands: see [Workers](../guides/workers.md).
+`python -m lauren_jobs work TARGET`, and the `jobs:work`, `jobs:status`, `jobs:dead`, `jobs:retry-dead`,
+`jobs:cancel` and `jobs:purge-dead` commands: see [Workers](../guides/workers.md).

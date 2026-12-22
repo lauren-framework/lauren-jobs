@@ -51,13 +51,59 @@ It attaches a `JobMeta` to the payload class (`__lauren_job__`, read from the cl
 | `retry_on` | `(Exception,)` | Exceptions worth retrying. |
 | `discard_on` | `()` | Exceptions that kill the job immediately. |
 | `lease` | worker lease | Per-job lease override for long jobs. |
-| `unique` | none | Accepted but **not enforced** in 0.1.0 (see [Scheduling](scheduling.md)). |
+| `max_concurrency` | none | Limit simultaneously running deliveries of this job type across workers sharing a backend. |
+| `version` | `1` | Current payload schema version. |
+| `upgrades` | none | Consecutive version-to-version payload migration functions. |
+| `unique` | none | De-duplication policy, see [Uniqueness](#uniqueness). |
 
 Payloads may be dataclasses, `TypedDict`, `NamedTuple`, `msgspec.Struct` or pydantic models: whatever
 Lauren validates natively. They are encoded as compact JSON (no pickle) and decoded again when a worker
 fetches them. A payload that no longer decodes goes `dead` with error code `payload_invalid`; it never
 crashes the worker. A `TypedDict` value is a plain `dict` at run time, so enqueue it with
 `queue.enqueue(value, job=MyTypedDict)`.
+
+### Payload schema upgrades
+
+Bump `version` when changing the shape of an already-enqueued payload. Declare one pure migration
+function for each step, keyed by the version it accepts; Lauren applies them in order before validating
+the current payload type:
+
+```python
+@job(
+    version=3,
+    upgrades={
+        1: lambda data: {**data, "currency": "USD"},
+        2: lambda data: {**data, "amount_cents": int(data.pop("amount") * 100)},
+    },
+)
+@dataclass(frozen=True)
+class ChargeInvoice:
+    amount_cents: int
+    currency: str
+```
+
+The `upgrades` mapping must cover every step from version 1 to `version - 1`. Stored payloads without a
+version marker are treated as version 1 for compatibility; unsupported future versions and invalid
+migrations fail payload decoding and follow the normal `payload_invalid` dead-letter path.
+
+### Uniqueness
+
+```python
+from datetime import timedelta
+
+from lauren_jobs import Unique
+
+
+@job(unique=Unique(key=lambda payload: str(payload.user_id), ttl=timedelta(hours=1)))
+@dataclass(frozen=True)
+class SyncUser:
+    user_id: int
+```
+
+Two jobs of the same name and key within `ttl` are duplicates. The window starts at the first enqueue
+and lasts the whole `ttl`, even when the first job has finished. With `on_conflict="ignore"` (the default)
+`enqueue` returns a reference to the first job; with `"reject"` it raises `ValueError` and stores nothing.
+Uniqueness suppresses duplicate **enqueues**; the job itself is still delivered at least once.
 
 ### Backoff
 
@@ -117,7 +163,8 @@ entry point) call `validate_jobs(app)`.
 | `await heartbeat()` | Extend the lease now (long jobs) |
 
 Cancellation is cooperative: an async handler is cancelled on timeout, but a sync handler cannot be
-interrupted, so poll `ctx.cancelled` between steps.
+interrupted: after a timeout or a drain its thread keeps running while the job is retried elsewhere. Poll
+`ctx.cancelled` between steps, and prefer async handlers for anything slow.
 
 ## Retries, discards and failures
 
@@ -155,10 +202,11 @@ will retry returns to `scheduled`; `dead`; `cancelled` from any non-terminal sta
 
 ### Request context
 
-`request_id` and `traceparent` live in the envelope. Lauren 1.13 has no request-context API, so nothing
-fills them automatically: pass `request_id=` / `traceparent=` to `enqueue`, or plug in a
-`RequestContextAdapter` (`capture()` at enqueue, `activate(meta)` around each run) through
-`JobsModule.for_root(request_context=...)`. The default adapter is a no-op.
+A job enqueued while a request is handled keeps that request's id and trace: they are stored with the job,
+readable as `ctx.request_id` and `ctx.traceparent`, and lauren's own `current_context()` is active in the
+handler with `kind == "job"`. Pass `request_id=` / `traceparent=` to `enqueue` to set them yourself, give
+`JobsModule.for_root(request_context=...)` your own `RequestContextAdapter`, or pass
+`NullRequestContextAdapter()` to turn propagation off.
 
 ## Idempotency checklist
 
