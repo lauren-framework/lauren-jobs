@@ -95,7 +95,8 @@ an immutable lockfile: `uv run --frozen nox -s <session>`.
 | `tests` | CI only: full suite with coverage on every supported Python |
 | `coverage` | CI only: full suite with both servers and coverage reports |
 | `tests_lowest` | CI only: full suite on the oldest declared dependencies |
-| `tests_unit`, `tests_integration` | CI only: one half of the suite, without coverage |
+| `tests_unit` | CI only: all of `tests/unit`, without coverage |
+| `tests_integration` | CI only: all of `tests/integration`, without coverage |
 | `tests_services` | Backend contract and failure tests on Redis and PostgreSQL |
 | `tests_extras` | Import guards with no extra and with each extra |
 | `build` | Builds a wheel and an sdist into a clean `dist/` |

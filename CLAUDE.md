@@ -1,7 +1,8 @@
 # CLAUDE.md
 
 This file is read automatically by Claude Code and similar AI coding agents.
-It encodes project conventions so generated patches integrate cleanly. The framework's own
+It encodes project conventions so generated patches integrate cleanly; [AGENTS.md](AGENTS.md) is the
+authority when the two differ. The framework's own
 `CLAUDE.md` Golden Rules (strict inheritance, decorators attach metadata, `resolve_type_hints`,
 no global state) apply here too.
 

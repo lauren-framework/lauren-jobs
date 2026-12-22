@@ -1,6 +1,6 @@
 # lauren-jobs — complete reference
 
-Package `lauren_jobs`. Requires `lauren>=1.14.0`, `anyio>=4`. Everything below is importable
+Package `lauren_jobs`. Requires `lauren>=1.14.0`, `anyio>=4.1`. Everything below is importable
 from `lauren_jobs` unless a module is named. Delivery is **at-least-once**.
 
 ---

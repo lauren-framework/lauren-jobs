@@ -38,7 +38,8 @@ classifiers = [
 dependencies = [
     # 1.14.0 introduced the request-context API the default adapter uses.
     "lauren>=1.14.0",
-    "anyio>=4.0",
+    # 4.1 introduced abandon_on_cancel, which sync handlers rely on.
+    "anyio>=4.1",
 ]
 
 [project.optional-dependencies]
@@ -149,6 +150,8 @@ omit = ["${LAUREN_JOBS_OMIT_REDIS-none}", "${LAUREN_JOBS_OMIT_POSTGRES-none}"]
 [tool.coverage.report]
 # The suite's existing policy requires at least 95% branch coverage.
 fail_under = 95
+# One decimal, so 94.6 % is a failure instead of rounding up to the floor.
+precision = 1
 show_missing = true
 skip_covered = true
 exclude_also = [

@@ -122,7 +122,8 @@ async def test_request_context_adapter_captures_and_activates() -> None:
             "00-tp-01",
         )
         await rt.drain()
-        assert activated == [RequestMeta("rid-9", "00-tp-01")]
+        # activate() also learns which job and handler it wraps
+        assert activated == [RequestMeta("rid-9", "00-tp-01", "tests.greet", "Handlers.greet")]
         assert current.get(RequestMeta()) == RequestMeta()  # restored after the job
 
 

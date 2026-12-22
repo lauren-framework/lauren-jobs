@@ -594,3 +594,21 @@ async def test_enqueue_rejects_bad_queue_and_priority() -> None:
         for bad in (True, 1.5, "1"):
             with pytest.raises(TypeError, match="priority="):
                 await queue.enqueue(Greet("x"), priority=bad)  # ty: ignore[invalid-argument-type]
+
+
+async def test_wait_follows_a_job_to_its_end_and_times_out() -> None:
+    clock = ManualClock()
+    async with started(_module(HostileBackend(clock), clock)) as app:
+        rt, queue, _ = await _parts(app)
+        ref = await queue.enqueue(Greet("waited"))
+        with pytest.raises(TimeoutError):
+            await queue.wait(ref, timeout=0.02)
+        for timeout in (None, float(TIMEOUT)):
+            ref = await queue.enqueue(Greet("waited"))
+            waiter = asyncio.create_task(queue.wait(ref.id, timeout=timeout))
+            await asyncio.sleep(0.02)
+            assert not waiter.done()
+            await rt.drain()
+            assert (await waiter).state is JobState.SUCCEEDED
+        with pytest.raises(LookupError):
+            await queue.wait("nobody")

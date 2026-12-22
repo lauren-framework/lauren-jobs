@@ -1,6 +1,6 @@
 ---
 name: using-lauren-jobs
-description: Define, enqueue, run and test durable background jobs in a Lauren application with lauren-jobs (typed payloads, @on_job handlers with DI, retries, workers, backends)
+description: Define, enqueue, schedule, run and test durable background jobs in a Lauren application with lauren-jobs (typed payloads, @on_job handlers with DI, retries, cron, workers, Redis and PostgreSQL backends). Use when work must survive a restart, be retried, run later or recur, or when a jobs_* StartupError appears
 version: "1.0"
 ---
 
