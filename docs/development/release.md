@@ -8,7 +8,7 @@ The version comes from the git tag, so there is no version to edit.
 3. Merge `dev` into `main` and wait for CI.
 4. Tag the merge commit and push only that tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 
-`release.yml` then checks the tag against the derived version, reruns the tests and lint, builds and
+`release.yml` then checks the tag against the derived version, reruns lint and the tests (Linux and Windows; macOS runs on `dev` and `main`), builds and
 inspects the archives, publishes to PyPI with trusted publishing and creates the GitHub release.
 
 ## One-time setup

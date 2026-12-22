@@ -52,6 +52,10 @@ jobs:
   tests:
     needs: verify
     uses: ./.github/workflows/tests.yml  # local workflow at this commit
+    with:
+      # macOS runs on `dev` and `main`. Its hosted runners can be unavailable for hours,
+      # and one job that never starts would block publishing.
+      os: '["ubuntu-latest", "windows-latest"]'
 
   lint:
     needs: verify
