@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import math
 import uuid
@@ -75,9 +76,11 @@ class JobQueue:
         ``dict``). ``delay`` (a ``timedelta`` or seconds) and ``run_at`` (an
         aware datetime) are mutually exclusive and make the job ``scheduled``
         until then. ``priority`` and ``queue`` override the ``@job`` defaults.
-        ``unique_key`` is stored but not enforced yet (see :class:`~lauren_jobs.Unique`).
-        ``request_id`` / ``traceparent`` default to what the request-context
-        adapter captures (nothing, in 0.1.0).
+        ``unique_key`` overrides the key produced by ``@job(unique=...)``. When
+        the job has no ``Unique`` policy this argument is recorded but not used
+        for deduplication.
+        ``request_id`` / ``traceparent`` default to those of the request being
+        served (see :class:`~lauren_jobs.LaurenRequestContextAdapter`).
 
         Raises ``TypeError`` for a payload whose type is not a registered job,
         and ``ValueError`` for bad ``delay`` / ``run_at`` values.
@@ -117,6 +120,12 @@ class JobQueue:
             raise ValueError("pass delay= or run_at=, not both")
         if run_at is not None and (run_at.tzinfo is None or run_at.utcoffset() is None):
             raise ValueError("run_at= must be a timezone-aware datetime")
+        if priority is not None and (isinstance(priority, bool) or not isinstance(priority, int)):
+            raise TypeError(f"priority= must be an integer, got {priority!r}")
+        if queue is not None and (
+            not isinstance(queue, str) or not queue or any(ch.isspace() for ch in queue)
+        ):
+            raise ValueError(f"queue= must be a non-empty name without whitespace, got {queue!r}")
         now = rt.clock.now()
         due: datetime | None = None
         if delay is not None:
@@ -131,27 +140,57 @@ class JobQueue:
             key = None if unique_keys is None else unique_keys[index]
             if key is None and meta.unique is not None:
                 key = meta.unique.key(payload)
+            if key is not None and not isinstance(key, str):
+                raise TypeError("unique key must be a string")
             envelopes.append(
                 JobEnvelope(
                     id=uuid.uuid4().hex,
                     name=meta.name,
                     queue=queue or rt.registry.queue_for(cls),
                     payload=encode_payload(payload),
+                    payload_version=meta.version,
+                    max_concurrency=meta.max_concurrency,
                     enqueued_at=now,
                     max_attempts=meta.max_attempts,
                     priority=meta.priority if priority is None else priority,
                     run_at=due,
                     unique_key=key,
+                    unique_ttl=None if meta.unique is None else meta.unique.ttl.total_seconds(),
+                    unique_on_conflict="ignore" if meta.unique is None else meta.unique.on_conflict,
                     request_id=request_id if request_id is not None else captured.request_id,
-                    traceparent=traceparent if traceparent is not None else captured.traceparent,
+                    traceparent=traceparent
+                    if traceparent is not None
+                    # A real tracer's current span beats the inbound header lauren parsed.
+                    else (rt.telemetry.capture_traceparent() or captured.traceparent),
                     lease=meta.lease,
                 )
             )
         if not envelopes:
             return []
-        await rt.backend.push(envelopes)
+        if any(env.unique_key is not None and env.unique_ttl is not None for env in envelopes):
+            resolved_ids = await rt.backend.push_unique(envelopes)
+        else:
+            await rt.backend.push(envelopes)
+            resolved_ids = [env.id for env in envelopes]
         refs: list[JobRef] = []
-        for env in envelopes:
+        for env, resolved_id in zip(envelopes, resolved_ids, strict=True):
+            if resolved_id != env.id:
+                existing = await rt.backend.get(resolved_id)
+                refs.append(
+                    JobRef(
+                        id=resolved_id,
+                        name=env.name if existing is None else existing.name,
+                        queue=env.queue if existing is None else existing.queue,
+                        state=(
+                            JobState.SCHEDULED
+                            if existing is None and env.run_at is not None and env.run_at > now
+                            else JobState.QUEUED
+                            if existing is None
+                            else existing.state
+                        ),
+                    )
+                )
+                continue
             state = (
                 JobState.SCHEDULED
                 if env.run_at is not None and env.run_at > now
@@ -197,7 +236,7 @@ class JobQueue:
         binding = table.get(record.name) if table is not None else None
         if binding is not None:
             try:
-                decoded = binding.decode(record.payload_json)
+                decoded = binding.decode(record.payload_json, record.payload_version)
             except Exception:
                 decoded = (
                     None  # an undecodable payload is visible through payload_json and last_error
@@ -225,3 +264,40 @@ class JobQueue:
                 )
             )
         return True
+
+    async def wait(self, ref_or_id: JobRef | str, timeout: float | None = None) -> JobRecord:
+        """Wait until a job reaches a terminal state; raise ``TimeoutError`` on timeout.
+
+        ``timeout`` is seconds (``None`` waits indefinitely).
+        """
+        job_id = ref_or_id.id if isinstance(ref_or_id, JobRef) else ref_or_id
+        if timeout is not None and (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout < 0
+        ):
+            raise ValueError("timeout must be a finite number >= 0 or None")
+        initial = await self.get(job_id)
+        if initial is None:
+            raise LookupError(f"unknown job {job_id!r}")
+        if initial.state.terminal:
+            return initial
+
+        async def poll() -> JobRecord:
+            pause = 0.01
+            while True:
+                record = await self.get(job_id)
+                if record is None:
+                    raise LookupError(f"unknown job {job_id!r}")
+                if record.state.terminal:
+                    return record
+                await asyncio.sleep(pause)
+                pause = min(pause * 1.5, 0.5)  # do not hammer a remote backend for a long job
+
+        if timeout is None:
+            return await poll()
+        try:
+            return await asyncio.wait_for(poll(), timeout)
+        except TimeoutError as exc:
+            raise TimeoutError(f"job {job_id!r} did not finish within {timeout:g}s") from exc

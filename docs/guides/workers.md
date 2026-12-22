@@ -47,7 +47,7 @@ Flags: `--queues a,b`, `-c / --concurrency N`, `--drain-timeout SECONDS`, `--lea
 
 A separate process needs a **shared** backend. The in-memory backend lives inside the process that
 enqueues, so the worker refuses it with exit code 2 unless you pass `--allow-private-backend` (a
-single-process smoke run). No shared backend ships in 0.1.0; use embedded workers until 0.2.0.
+single-process smoke run). Use Redis or PostgreSQL: see [Backends](backends.md).
 
 ## Commands
 
@@ -62,10 +62,15 @@ them with Lauren's command runner, for example
 | `jobs:dead [--name N] [--limit N]` | List dead jobs, newest first, with the last error |
 | `jobs:retry-dead [--name N] [--id ID ...]` | Requeue dead jobs; with neither option it asks for confirmation (`--yes` skips) |
 | `jobs:cancel JOB_ID` | Cancel a scheduled or queued job (flag a running one) |
+| `jobs:purge-dead` | Permanently remove dead-letter jobs from the backend (via `JobsAdminModule.for_root(...)`) |
+
+`JobsAdminModule` is separate from the default command set. Import it alongside the existing jobs
+module to enable `jobs:purge-dead`; backends that do not support purging report an error.
 
 ## Leases, heartbeats and drain
 
-- A fetched job is leased for `lease` seconds. The worker heartbeats every `lease / 3`, and a handler
+- A fetched job is leased for `lease` seconds. The worker heartbeats every third of the shortest lease it
+  holds, and a handler
   can call `await ctx.heartbeat()`. A job whose lease expires (crashed worker) returns to the queue,
   or goes `dead` once its attempts are used up. This is the at-least-once guarantee.
 - A worker that lost a lease is told by the backend (calls are fenced by `worker_id` and attempt) and
@@ -75,6 +80,16 @@ them with Lauren's command runner, for example
   not counted, so another worker takes it.
 - Timeouts (`@job(timeout=...)`) cancel the handler task and record a failure.
 - Each execution runs in its own DI scope (`app.scope(...)`), so request-scoped providers are per job.
+
+- When the backend is unreachable the worker logs, backs off and tries again. Reporting a finished job
+  is retried for about 1.6 seconds; if that fails the lease expires and the job runs again.
+
+## Production checklist
+
+- `drain_timeout` is shorter than your platform's kill grace period (Kubernetes: 30 seconds by default).
+- `lease` is longer than the longest pause of the event loop. A blocked loop cannot heartbeat.
+- `jobs:status` is monitored: a growing `dead` count needs a person.
+- The backend settings in [Backends](backends.md) are applied.
 
 ## Signals
 
@@ -112,5 +127,5 @@ JobsModule.for_root_async(
 )
 ```
 
-`for_root_async` uses only public lauren 1.13.0 API (`use_factory`). Its factory receives the
+The factory receives the
 resolved `injects` tokens positionally; the backend is started and closed with the app.

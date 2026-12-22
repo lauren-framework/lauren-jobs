@@ -140,3 +140,21 @@ class JobsCommands:
             return 0
         ctx.error(f"job {job_id} is unknown or already finished")
         return 1
+
+
+@injectable(scope=Scope.SINGLETON)
+class JobsAdminCommands:
+    """Operational commands kept separate from the ordinary jobs command set."""
+
+    def __init__(self, runtime: JobsRuntime) -> None:
+        self._rt = runtime
+
+    @command("jobs:purge-dead", help="Permanently remove dead-letter jobs from the backend.")
+    async def purge_dead(self, ctx: CommandContext) -> int:
+        purge = getattr(self._rt.backend, "purge_dead", None)
+        if not callable(purge):
+            ctx.error(f"the {self._rt.backend.name!r} backend does not support purging dead jobs")
+            return 2
+        count = await purge()
+        ctx.echo(f"purged {count} dead job(s)")
+        return 0

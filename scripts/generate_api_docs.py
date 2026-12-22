@@ -28,7 +28,21 @@ OUTPUT_DIR = Path(__file__).resolve().parent.parent / "docs" / "generated-refere
 
 # Map output filename -> list of "module.SymbolName" strings (or heading tuples).
 _SECTIONS: list[tuple[str, list[str]]] = [
-    ("Defining jobs", ["job", "on_job", "JobMeta", "OnJobMeta", "Unique", "Backoff", "JobContext"]),
+    (
+        "Defining jobs",
+        [
+            "job",
+            "on_job",
+            "schedule",
+            "get_schedule",
+            "Schedule",
+            "JobMeta",
+            "OnJobMeta",
+            "Unique",
+            "Backoff",
+            "JobContext",
+        ],
+    ),
     ("Control flow", ["RetryJob", "DiscardJob", "JobTimeoutError"]),
     (
         "Enqueueing and inspecting",
@@ -36,7 +50,14 @@ _SECTIONS: list[tuple[str, list[str]]] = [
     ),
     (
         "Module wiring",
-        ["JobsModule", "JobsSettings", "Workers", "validate_jobs", "attach_signals"],
+        [
+            "JobsModule",
+            "JobsAdminModule",
+            "JobsSettings",
+            "Workers",
+            "validate_jobs",
+            "attach_signals",
+        ],
     ),
     (
         "Runtime and workers",
@@ -51,7 +72,15 @@ _SECTIONS: list[tuple[str, list[str]]] = [
     ),
     (
         "Backends",
-        ["JobBackend", "JobEnvelope", "HeartbeatResult", "MemoryJobBackend", "InlineJobBackend"],
+        [
+            "JobBackend",
+            "JobEnvelope",
+            "HeartbeatResult",
+            "MemoryJobBackend",
+            "InlineJobBackend",
+            "backends.redis.RedisJobBackend",
+            "backends.postgres.PostgresJobBackend",
+        ],
     ),
     (
         "Signals",
@@ -65,7 +94,16 @@ _SECTIONS: list[tuple[str, list[str]]] = [
             "JobCancelled",
         ],
     ),
-    ("Request-context seam", ["RequestContextAdapter", "RequestMeta", "NullRequestContextAdapter"]),
+    (
+        "Request context",
+        [
+            "LaurenRequestContextAdapter",
+            "NullRequestContextAdapter",
+            "RequestContextAdapter",
+            "RequestMeta",
+        ],
+    ),
+    ("Telemetry", ["JobsTelemetry", "NullJobsTelemetry", "OpenTelemetryJobsTelemetry"]),
 ]
 
 _PAGE: list[str | tuple[str, str]] = [
@@ -95,8 +133,9 @@ def _format_symbol(dotted: str) -> str:
     try:
         mod = importlib.import_module(mod_path)
         obj = getattr(mod, name)
-    except (ImportError, AttributeError):
-        return f"<!-- could not import {dotted} -->\n"
+    except (ImportError, AttributeError) as exc:
+        # A silent placeholder would publish a reference with a hole in it.
+        raise SystemExit(f"cannot document {dotted}: {exc}") from exc
 
     lines: list[str] = []
 
@@ -133,7 +172,7 @@ def main() -> None:
                 parts.append(heading + "\n")
             else:
                 parts.append(_format_symbol(entry))
-        out.write_text("\n".join(parts), encoding="utf-8")
+        out.write_text("\n".join(parts).rstrip() + "\n", encoding="utf-8")
         print(f"  wrote {out.relative_to(Path.cwd())}")
     print(f"Generated {len(PAGES)} reference page(s) in {OUTPUT_DIR.relative_to(Path.cwd())}")
 

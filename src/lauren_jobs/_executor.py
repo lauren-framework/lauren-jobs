@@ -12,8 +12,9 @@ import asyncio
 import enum
 import functools
 import traceback
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, TypeVar
 
 import anyio
 import anyio.to_thread
@@ -28,6 +29,9 @@ from ._types import HeartbeatResult, JobEnvelope, JobError, JobErrorCode, JobSta
 
 _MESSAGE_LIMIT = 1000
 _TRACEBACK_LIMIT = 4000
+#: Pauses (wall-clock seconds) between tries to report an outcome the backend did not accept.
+_REPORT_RETRIES = (0.1, 0.5, 1.0)
+_T = TypeVar("_T")
 
 
 class Outcome(enum.Enum):
@@ -91,7 +95,7 @@ class JobExecutor:
                 reason="unknown_job",
             )
         try:
-            payload = binding.decode(env.payload)
+            payload = binding.decode(env.payload, env.payload_version)
         except Exception as exc:
             return await self._reject(
                 env,
@@ -118,6 +122,9 @@ class JobExecutor:
             traceparent=env.traceparent,
             heartbeat=beat,
         )
+        superseded = self._running.get(env.id)
+        if superseded is not None:  # this worker lost the lease and won the job back
+            superseded._mark_cancelled()
         self._running[env.id] = ctx
         started = rt.clock.monotonic()
         await rt.emit(
@@ -132,11 +139,25 @@ class JobExecutor:
             )
         )
         try:
-            await self._invoke(binding, payload, ctx, env, limiter)
+            with rt.telemetry.job_span(
+                "lauren_jobs.execute",
+                {
+                    "messaging.system": "lauren_jobs",
+                    "messaging.destination.name": env.queue,
+                    "job.id": env.id,
+                    "job.name": env.name,
+                    "job.attempt": env.attempt,
+                    "job.max_attempts": env.max_attempts,
+                    "worker.id": worker_id,
+                },
+                env.traceparent,
+            ):
+                await self._invoke(binding, payload, ctx, env, limiter)
         except Exception as exc:
             return await self._failed(binding, env, worker_id, exc, rt.clock.monotonic() - started)
         finally:
-            self._running.pop(env.id, None)
+            if self._running.get(env.id) is ctx:  # a newer attempt may have taken the slot
+                del self._running[env.id]
         return await self._succeeded(env, worker_id, rt.clock.monotonic() - started)
 
     # -- invoking the handler --------------------------------------------
@@ -154,7 +175,8 @@ class JobExecutor:
             handler = await scope.resolve(binding.token)
             method = getattr(handler, binding.method_name)
             args = (payload, ctx) if binding.wants_ctx else (payload,)
-            with rt.adapter.activate(RequestMeta(env.request_id, env.traceparent)):
+            meta = RequestMeta(env.request_id, env.traceparent, env.name, binding.handler_label)
+            with rt.adapter.activate(meta):
                 await self._run(binding, method, args, ctx, limiter)
 
     async def _run(
@@ -207,10 +229,26 @@ class JobExecutor:
 
     # -- reporting -------------------------------------------------------
 
+    @staticmethod
+    async def _report(call: Callable[[], Awaitable[_T]]) -> _T:
+        """Report an outcome, riding out a short backend outage.
+
+        The lease is still being renewed, so trying again is cheaper than running
+        a job that already finished a second time.
+        """
+        for delay in _REPORT_RETRIES:
+            try:
+                return await call()
+            except Exception:
+                await asyncio.sleep(delay)
+        return await call()
+
     async def _succeeded(self, env: JobEnvelope, worker_id: str, duration: float) -> Outcome:
         rt = self._rt
         try:
-            ok = await rt.backend.complete(env.id, worker_id=worker_id, attempt=env.attempt)
+            ok = await self._report(
+                lambda: rt.backend.complete(env.id, worker_id=worker_id, attempt=env.attempt)
+            )
         except Exception:
             await self._report_failed(env, "complete")
             return Outcome.LOST
@@ -268,8 +306,10 @@ class JobExecutor:
         elif retryable:
             reason = "exhausted"
         try:
-            state = await rt.backend.fail(
-                env.id, worker_id=worker_id, attempt=env.attempt, error=error, retry_at=retry_at
+            state = await self._report(
+                lambda: rt.backend.fail(
+                    env.id, worker_id=worker_id, attempt=env.attempt, error=error, retry_at=retry_at
+                )
             )
         except Exception:
             await self._report_failed(env, "fail")

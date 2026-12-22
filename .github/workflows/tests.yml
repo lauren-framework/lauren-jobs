@@ -2,12 +2,17 @@ name: tests
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "dev"]
   pull_request:
   schedule:
     - cron: "23 4 * * *"
   workflow_dispatch:
   workflow_call:
+    inputs:
+      os:
+        description: JSON list of runner images for the test matrix
+        type: string
+        default: '["ubuntu-latest", "macos-latest", "windows-latest"]'
 
 permissions:
   contents: read
@@ -24,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(inputs.os || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
         python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -34,21 +39,140 @@ jobs:
       - name: Run the test session
         run: uv run --frozen nox -s "tests-${{ matrix.python }}" -- -q
 
+  # The floor for the whole package, both server backends included: the matrix above has
+  # no servers and leaves those two modules out of its measurement.
   coverage:
-    name: coverage
+    name: coverage · Redis and PostgreSQL
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: [tests]
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: lauren_jobs
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d lauren_jobs"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      REDIS_URL: redis://localhost:6379/0
+      POSTGRES_DSN: postgres://postgres:postgres@localhost:5432/lauren_jobs
+      # A server that did not come up is a failure here, never a skip.
+      LAUREN_JOBS_REQUIRE_SERVICES: redis,postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
           enable-cache: true
       - name: Run the coverage session
-        run: uv run --frozen nox -s coverage -- --cov-report=xml --cov-report=term
+        run: uv run --frozen nox -s coverage
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
           name: coverage-xml
           path: coverage.xml
           if-no-files-found: ${{ job.status == 'success' && 'error' || 'warn' }}
+
+  # The backend contract and failure tests on the oldest and newest supported servers.
+  services:
+    name: services · redis ${{ matrix.redis }} · postgres ${{ matrix.postgres }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { redis: "6.2-alpine", postgres: "14-alpine" }
+          - { redis: "8-alpine", postgres: "18-alpine" }
+    services:
+      redis:
+        image: redis:${{ matrix.redis }}
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      postgres:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: lauren_jobs
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d lauren_jobs"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      REDIS_URL: redis://localhost:6379/0
+      POSTGRES_DSN: postgres://postgres:postgres@localhost:5432/lauren_jobs
+      # A server that did not come up is a failure here, never a skip.
+      LAUREN_JOBS_REQUIRE_SERVICES: redis,postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          enable-cache: true
+      - name: Run the backend tests against both servers
+        run: uv run --frozen nox -s tests_services
+
+  extras:
+    name: optional extras
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          enable-cache: true
+      - name: Check the import guards
+        run: uv run --frozen nox -s tests_extras
+
+  lowest:
+    name: lowest direct dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: lauren_jobs
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d lauren_jobs"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      REDIS_URL: redis://localhost:6379/0
+      POSTGRES_DSN: postgres://postgres:postgres@localhost:5432/lauren_jobs
+      # A server that did not come up is a failure here, never a skip.
+      LAUREN_JOBS_REQUIRE_SERVICES: redis,postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          enable-cache: true
+      - name: Run the suite on the oldest declared dependencies
+        run: uv run --frozen nox -s tests_lowest

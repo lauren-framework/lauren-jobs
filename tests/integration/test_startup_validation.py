@@ -296,7 +296,7 @@ def test_validate_jobs_requires_exactly_one_jobs_module() -> None:
         LaurenFactory.create(Twice)
 
 
-async def test_unique_declaration_logs_a_warning_and_is_not_enforced() -> None:
+async def test_unique_declaration_is_enforced() -> None:
     from datetime import timedelta
 
     from lauren_jobs import Unique
@@ -323,7 +323,7 @@ async def test_unique_declaration_logs_a_warning_and_is_not_enforced() -> None:
         queue = await app.container.resolve(JobQueue)
         first = await queue.enqueue(U(1))
         second = await queue.enqueue(U(1))
-        assert first.id != second.id  # documented: not enforced in 0.1.0
+        assert first.id == second.id  # duplicate unique keys resolve to the active job
         rt = await app.container.resolve(JobsRuntime)
         assert rt.attached
         (record,) = [r for r in rt.backend.peek() if r.id == first.id]  # type: ignore[attr-defined]

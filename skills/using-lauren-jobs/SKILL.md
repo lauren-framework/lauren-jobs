@@ -1,6 +1,6 @@
 ---
 name: using-lauren-jobs
-description: Define, enqueue, run and test durable background jobs in a Lauren application with lauren-jobs (typed payloads, @on_job handlers with DI, retries, workers, backends)
+description: Define, enqueue, schedule, run and test durable background jobs in a Lauren application with lauren-jobs (typed payloads, @on_job handlers with DI, retries, cron, workers, Redis and PostgreSQL backends). Use when work must survive a restart, be retried, run later or recur, or when a jobs_* StartupError appears
 version: "1.0"
 ---
 
@@ -13,7 +13,8 @@ write idempotent handlers.**
 ## Install
 
 ```bash
-pip install lauren-jobs        # needs lauren>=1.13.0
+pip install lauren-jobs              # needs lauren>=1.14.0
+pip install "lauren-jobs[redis]"     # or [postgres], [otel]
 ```
 
 ## Define a job and its handler
@@ -73,7 +74,9 @@ from lauren_jobs import JobsModule, Workers
 class AppModule: ...
 ```
 
-Default backend is `MemoryJobBackend` (not durable, not shared). Import `JobsModule` once per app.
+Default backend is `MemoryJobBackend` (not durable, not shared). In production pass
+`backend=RedisJobBackend(url=..., namespace="shop")` from `lauren_jobs.backends.redis` or
+`PostgresJobBackend(dsn=..., table="shop_jobs")` from `lauren_jobs.backends.postgres`. Import `JobsModule` once per app.
 `JobsModule.for_root_async(backend_factory=..., injects=[...], imports=[...])` builds the backend
 through DI.
 
@@ -90,6 +93,30 @@ await queue.cancel(ref.id)
 `queue: JobQueue` is constructor-injected. Unregistered payload type -> `TypeError`. `TypedDict` payloads
 need `job=`.
 
+The job keeps the request id and trace of the request that enqueued it.
+
+## Recurring, unique and capped jobs
+
+```python
+from datetime import timedelta
+from lauren_jobs import Unique, schedule
+
+
+@job(name="nightly-cleanup", max_concurrency=1)
+@schedule(cron="30 2 * * *", tz="Europe/Paris")  # or every=300
+@dataclass(frozen=True)
+class NightlyCleanup:  # no required fields
+    pass
+
+
+@job(unique=Unique(key=lambda p: str(p.user_id), ttl=timedelta(hours=1)))
+@dataclass(frozen=True)
+class SyncUser:
+    user_id: int
+```
+
+One leader per backend enqueues each occurrence once; delivery is still at-least-once.
+
 ## Control flow in handlers
 
 `raise RetryJob("why", after=timedelta(minutes=5))`, `raise DiscardJob("why")`; anything else retries
@@ -101,7 +128,8 @@ poll `ctx.cancelled` in sync handlers.
 - Embedded: `embedded_workers=Workers(...)` (hosted service in the web process).
 - Separate process: `python -m lauren_jobs work app.main:AppModule --queues emails -c 10`
   (needs a shared backend; the memory backend is refused unless `--allow-private-backend`).
-- Commands: `jobs:status`, `jobs:dead`, `jobs:retry-dead`, `jobs:cancel`, `jobs:work`.
+- Commands: `jobs:status`, `jobs:dead`, `jobs:retry-dead`, `jobs:cancel`, `jobs:work`; `jobs:purge-dead` with `JobsAdminModule`.
+  Dead jobs are never deleted automatically.
 - Fail fast: `validate_jobs(app)` right after `LaurenFactory.create`.
 - Custom `SignalBus`: call `attach_signals(bus)` before `LaurenFactory.create(..., signals=bus)`.
 
@@ -121,11 +149,11 @@ await jobs.fast_forward()  # retries/delays via the fake clock
 assert jobs.succeeded and not jobs.dead
 ```
 
-## Not in 0.1.0
+Run the test files that cover the change, not the full suite: that is CI's job.
 
-Redis/Postgres backends, enforced `unique=` (accepted, not suppressed), recurring `Schedule`,
-`keep_results`/`wait()`, `JobsAdminModule`, payload versioning, automatic request-id propagation
-(pass `request_id=`/`traceparent=` to `enqueue`, or supply a `RequestContextAdapter`).
+## Not available
+
+Exactly-once execution, enqueueing inside your own database transaction, push wake-ups across processes.
 
 ## Common errors
 

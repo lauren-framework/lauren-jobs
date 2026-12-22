@@ -108,7 +108,11 @@ class JobEnvelope:
     request_id: str | None = None
     traceparent: str | None = None
     lease: float | None = None
+    unique_ttl: float | None = None
+    unique_on_conflict: str = "ignore"
     v: int = ENVELOPE_VERSION
+    payload_version: int = 1
+    max_concurrency: int | None = None
 
     def to_wire(self) -> bytes:
         """The envelope as JSON bytes: ``{v, id, name, payload, meta{...}}``."""
@@ -117,6 +121,8 @@ class JobEnvelope:
             "id": self.id,
             "name": self.name,
             "payload": json.loads(self.payload),
+            "payload_version": self.payload_version,
+            "max_concurrency": self.max_concurrency,
             "meta": {
                 "queue": self.queue,
                 "priority": self.priority,
@@ -128,6 +134,8 @@ class JobEnvelope:
                 "enqueued_at": self.enqueued_at.isoformat(),
                 "attempt": self.attempt,
                 "unique_key": self.unique_key,
+                "unique_ttl": self.unique_ttl,
+                "unique_on_conflict": self.unique_on_conflict,
             },
         }
         return json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
@@ -155,10 +163,14 @@ class JobEnvelope:
                 run_at=None if run_at is None else datetime.fromisoformat(run_at),
                 attempt=int(meta.get("attempt", 0)),
                 unique_key=meta.get("unique_key"),
+                unique_ttl=meta.get("unique_ttl"),
+                unique_on_conflict=meta.get("unique_on_conflict", "ignore"),
                 request_id=meta.get("request_id"),
                 traceparent=meta.get("traceparent"),
                 lease=meta.get("lease"),
                 v=version,
+                payload_version=int(body.get("payload_version", 1)),
+                max_concurrency=body.get("max_concurrency"),
             )
         except (KeyError, TypeError, AttributeError) as exc:
             raise ValueError(f"malformed job envelope: {exc!r}") from exc
@@ -193,3 +205,4 @@ class JobRecord:
     request_id: str | None = None
     traceparent: str | None = None
     payload: Any = None
+    payload_version: int = 1

@@ -51,8 +51,13 @@ def payload_kind(tp: Any) -> str | None:
     return None
 
 
-def compile_decoder(type_compiler: Any, tp: type) -> Callable[[bytes], Any]:
-    """Compile ``tp`` once and return ``decode(raw_json_bytes) -> payload``.
+def compile_decoder(
+    type_compiler: Any,
+    tp: type,
+    version: int = 1,
+    upgrades: tuple[tuple[int, Callable[[Any], Any]], ...] = (),
+) -> Callable[[bytes, int], Any]:
+    """Compile ``tp`` once and return ``decode(raw_json_bytes, stored_version) -> payload``.
 
     Raises whatever the type compiler raises for a type it cannot handle; the
     caller turns that into a startup error. The returned callable raises
@@ -60,7 +65,19 @@ def compile_decoder(type_compiler: Any, tp: type) -> Callable[[bytes], Any]:
     """
     compiled = type_compiler.compile(tp)
 
-    def decode(raw: bytes) -> Any:
-        return compiled.validate(json.loads(raw))
+    migration_map = dict(upgrades)
+
+    def decode(raw: bytes, stored_version: int = 1) -> Any:
+        if stored_version < 1 or stored_version > version:
+            raise ValueError(
+                f"unsupported payload version {stored_version}; current version is {version}"
+            )
+        value = json.loads(raw)
+        for step in range(stored_version, version):
+            try:
+                value = migration_map[step](value)
+            except KeyError as exc:
+                raise ValueError(f"missing payload migration from version {step}") from exc
+        return compiled.validate(value)
 
     return decode

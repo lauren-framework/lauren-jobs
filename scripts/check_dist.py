@@ -28,6 +28,7 @@ ALLOWED_SDIST_ENTRIES = frozenset(
         "MANIFEST.in",
         "PKG-INFO",
         "README.md",
+        "SECURITY.md",
         "docs",
         "llms-full.txt",
         "llms.txt",

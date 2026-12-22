@@ -33,13 +33,11 @@ class Unique:
     """De-duplication policy for a job type: ``unique=Unique(key=..., ttl=...)``.
 
     ``key`` maps a payload to a string; two jobs with the same name and key
-    within ``ttl`` are duplicates. ``on_conflict`` is ``"ignore"`` (return the
-    existing job) or ``"reject"`` (raise).
+    within ``ttl`` are duplicates, including already-finished jobs until expiry.
+    TTL starts when the backend successfully accepts the first enqueue. ``ignore``
+    returns the existing job reference; ``reject`` raises ``ValueError``.
 
-    The type is accepted and validated in 0.1.0 and the key is recorded on the
-    envelope, but enforcement ships with the Redis backend in 0.2.0: until then
-    duplicates are **not** suppressed, and startup logs a warning for every job
-    that declares ``unique=``.
+    Atomic enforcement is provided by backends implementing ``push_unique``.
     """
 
     key: Callable[[Any], str]
@@ -78,6 +76,9 @@ class JobMeta:
     retry_on: tuple[type[Exception], ...]
     discard_on: tuple[type[Exception], ...]
     lease: float | None
+    version: int = 1
+    upgrades: tuple[tuple[int, Callable[[Any], Any]], ...] = ()
+    max_concurrency: int | None = None
 
 
 def _usage(option: str, message: str, **detail: Any) -> DecoratorUsageError:
@@ -135,6 +136,9 @@ def job(
     retry_on: type[Exception] | tuple[type[Exception], ...] = (Exception,),
     discard_on: type[Exception] | tuple[type[Exception], ...] = (),
     lease: float | timedelta | None = None,
+    version: int = 1,
+    upgrades: dict[int, Callable[[Any], Any]] | None = None,
+    max_concurrency: int | None = None,
 ) -> Callable[[C], C]:
     """Mark a payload class as a durable job.
 
@@ -158,8 +162,8 @@ def job(
     * ``lease`` overrides the worker lease for long jobs.
     * ``priority``: higher runs first within a queue.
 
-    Must be called with parentheses. ``unique=`` is validated but not yet
-    enforced (see :class:`Unique`).
+    Must be called with parentheses. ``unique=`` is enforced atomically by
+    supporting backends; see :class:`Unique`.
     """
     if args:
         reject_bare_usage("job", args[0])
@@ -178,6 +182,22 @@ def job(
         )
     if unique is not None and not isinstance(unique, Unique):
         raise _usage("unique", f"unique= must be a Unique(...), got {unique!r}")
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        raise _usage("version", "version= must be an integer >= 1")
+    if max_concurrency is not None and (
+        isinstance(max_concurrency, bool)
+        or not isinstance(max_concurrency, int)
+        or max_concurrency < 1
+    ):
+        raise _usage("max_concurrency", "max_concurrency= must be an integer >= 1")
+    upgrade_items = {} if upgrades is None else upgrades
+    if not isinstance(upgrade_items, dict) or any(
+        isinstance(k, bool) or not isinstance(k, int) or k < 1 or k >= version or not callable(fn)
+        for k, fn in upgrade_items.items()
+    ):
+        raise _usage("upgrades", "upgrades= must map prior versions to callable migrations")
+    if set(upgrade_items) != set(range(1, version)):
+        raise _usage("upgrades", "upgrades= must provide every migration from version 1 to version")
     meta_template: dict[str, Any] = {
         "queue": chosen_queue,
         "max_attempts": max_attempts,
@@ -188,6 +208,9 @@ def job(
         "retry_on": _exception_tuple("retry_on", retry_on),
         "discard_on": _exception_tuple("discard_on", discard_on),
         "lease": _positive_seconds("lease", lease),
+        "version": version,
+        "upgrades": tuple(sorted(upgrade_items.items())),
+        "max_concurrency": max_concurrency,
     }
 
     def decorator(cls: C) -> C:

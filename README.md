@@ -5,7 +5,7 @@
   <h1><i>lauren-jobs</i></h1>
 </div>
 <p align="center">
-    <em>Durable background jobs for Lauren — typed payloads, DI-aware handlers, retries, leases, schedules and pluggable backends.</em>
+    <em>Durable background jobs for Lauren — typed payloads, DI-aware handlers, retries, leases, schedules and Redis / PostgreSQL backends.</em>
 </p>
 <p align="center">
 <a href="https://github.com/lauren-framework/lauren-jobs/actions/workflows/tests.yml?query=branch%3Amain+event%3Apush">
@@ -16,9 +16,6 @@
 </a>
 <a href="https://github.com/lauren-framework/lauren-jobs/actions/workflows/codeql.yml?query=branch%3Amain">
     <img src="https://github.com/lauren-framework/lauren-jobs/actions/workflows/codeql.yml/badge.svg?branch=main" alt="CodeQL">
-</a>
-<a href="https://codecov.io/gh/lauren-framework/lauren-jobs">
-    <img src="https://img.shields.io/codecov/c/github/lauren-framework/lauren-jobs?color=%2334D058&label=coverage" alt="Coverage">
 </a>
 <a href="https://pypi.org/project/lauren-jobs">
     <img src="https://img.shields.io/pypi/v/lauren-jobs?color=%2334D058&label=pypi%20package" alt="Package version">
@@ -35,14 +32,11 @@
 <a href="https://github.com/astral-sh/ruff">
     <img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json" alt="Ruff">
 </a>
-<a href="https://mypy.readthedocs.io/en/stable/">
-    <img src="https://img.shields.io/badge/types-mypy-blue.svg" alt="Checked with mypy">
+<a href="https://github.com/astral-sh/ty">
+    <img src="https://img.shields.io/badge/types-ty-261230.svg" alt="Checked with ty">
 </a>
 <a href="https://github.com/j178/prek">
     <img src="https://img.shields.io/badge/pre--commit-prek-FAB040.svg?logo=pre-commit&logoColor=white" alt="prek">
-</a>
-<a href="https://github.com/lauren-framework/lauren-jobs/discussions">
-    <img src="https://img.shields.io/github/discussions/lauren-framework/lauren-jobs?color=%2334D058&label=discussions" alt="Discussions">
 </a>
 <a href="https://github.com/lauren-framework/lauren-jobs/stargazers">
     <img src="https://img.shields.io/github/stars/lauren-framework/lauren-jobs.svg?style=social&label=Star" alt="GitHub Stars">
@@ -51,7 +45,7 @@
 
 ---
 
-**Documentation**: <a href="https://github.com/lauren-framework/lauren-jobs" target="_blank">https://github.com/lauren-framework/lauren-jobs</a>
+**Documentation**: <a href="https://github.com/lauren-framework/lauren-jobs/tree/main/docs" target="_blank">https://github.com/lauren-framework/lauren-jobs/tree/main/docs</a>
 
 **Source Code**: <a href="https://github.com/lauren-framework/lauren-jobs" target="_blank">https://github.com/lauren-framework/lauren-jobs</a>
 
@@ -82,26 +76,30 @@ directory (`~/.claude/skills/`, `~/.cursor/skills/`, etc.).
 ## Installation
 
 ```bash
-pip install lauren-jobs
+pip install lauren-jobs              # in-memory backend
+pip install "lauren-jobs[redis]"     # + RedisJobBackend
+pip install "lauren-jobs[postgres]"  # + PostgresJobBackend
+pip install "lauren-jobs[otel]"      # + OpenTelemetry spans
 ```
 
-Requires Python 3.11+ and `lauren>=1.13.0`. No other runtime dependency except `anyio`.
+Requires Python 3.11+ and `lauren>=1.14.0`. The only other runtime dependency is `anyio`.
 
 ## What it is
 
 `lauren-jobs` moves work that must survive a restart, be retried or run later out of the
-request path: typed payloads, handlers that are ordinary `@injectable` methods with constructor
-DI, retries with backoff, timeouts, a dead-letter state, leases, graceful drain, and a backend
-protocol. The same `AppModule` serves HTTP and runs workers.
+request path. The same `AppModule` serves HTTP and runs workers.
+
+- **Typed payloads and DI-aware handlers**: ordinary `@injectable` methods, validated at startup.
+- **Retries** with backoff, timeouts, a dead-letter state, leases and graceful drain.
+- **Recurring jobs** with cron or intervals, a leader lease and failover.
+- **Uniqueness** windows and per-job-type **concurrency limits**, atomic across processes.
+- **Redis, PostgreSQL and in-memory backends** behind one protocol and one contract suite.
+- **Request correlation**: a job keeps the request id and trace of the request that enqueued it.
+- **Workers** embedded in the web process or separate: `python -m lauren_jobs work app.main:AppModule`.
 
 > **Delivery is at-least-once.** A job may run more than once (a worker crashed mid-job, a lease
 > expired). Make handlers idempotent. See the checklist in the
-> [defining jobs guide](docs/guides/defining-jobs.md#idempotency-checklist).
-
-Version 0.1.0 ships `MemoryJobBackend` and `InlineJobBackend`, embedded workers, the
-`python -m lauren_jobs work` worker process, the `jobs:*` commands, lifecycle signals, and the
-`JobsModule.for_testing()` helpers. Redis, Postgres, recurring schedules, uniqueness enforcement,
-results and an admin module are planned for later releases (see [Roadmap](#roadmap)).
+> [defining jobs guide](https://github.com/lauren-framework/lauren-jobs/blob/main/docs/guides/defining-jobs.md#idempotency-checklist).
 
 ## Quick start
 
@@ -189,21 +187,43 @@ asyncio.run(main())
 signature or an undecodable payload type raises `StartupError` there, never at the first
 enqueue) and starts the embedded workers.
 
-## Roadmap
+## Going to production
 
-| Release | Content |
-|---|---|
-| 0.1.0 (this) | `@job` / `@on_job`, `JobQueue`, envelopes, retries and backoff, timeouts, dead state, memory and inline backends, workers with leases and drain, embedded workers, signals, `jobs:*` commands, `for_testing()`, backend contract suite |
-| 0.2.0 | `RedisJobBackend`, enforced uniqueness, recurring `Schedule` with a leader lock, `keep_results` and `wait()`, `JobsAdminModule` |
-| 0.3.0 | `PostgresJobBackend`, payload versioning upgrades, per-job-type concurrency limits, OpenTelemetry integration |
+Swap the backend; jobs and handlers do not change:
+
+```python
+from lauren_jobs import JobsModule, Workers
+from lauren_jobs.backends.redis import RedisJobBackend
+
+JobsModule.for_root(
+    backend=RedisJobBackend(url="redis://localhost:6379/0", namespace="shop"),
+    jobs=[SendWelcomeEmail],
+    embedded_workers=Workers(concurrency=4),  # or run `python -m lauren_jobs work ...`
+)
+```
+
+Read [Backends](https://github.com/lauren-framework/lauren-jobs/blob/main/docs/guides/backends.md)
+first: it covers Redis persistence, PostgreSQL migrations, retention and what is stored.
+
+Not available: enqueueing inside your own database transaction, and push wake-ups for idle workers in
+other processes (they poll).
 
 ## Documentation
 
-Guides live under [`docs/`](docs/index.md): [getting started](docs/getting-started/index.md),
-[defining jobs](docs/guides/defining-jobs.md), [workers](docs/guides/workers.md),
-[scheduling](docs/guides/scheduling.md), [backends](docs/guides/backends.md),
-[testing](docs/guides/testing.md) and the [API reference](docs/reference/index.md).
+[Getting started](https://github.com/lauren-framework/lauren-jobs/blob/main/docs/getting-started/index.md) ·
+[Defining jobs](https://github.com/lauren-framework/lauren-jobs/blob/main/docs/guides/defining-jobs.md) ·
+[Workers](https://github.com/lauren-framework/lauren-jobs/blob/main/docs/guides/workers.md) ·
+[Scheduling](https://github.com/lauren-framework/lauren-jobs/blob/main/docs/guides/scheduling.md) ·
+[Backends](https://github.com/lauren-framework/lauren-jobs/blob/main/docs/guides/backends.md) ·
+[Testing](https://github.com/lauren-framework/lauren-jobs/blob/main/docs/guides/testing.md) ·
+[API reference](https://github.com/lauren-framework/lauren-jobs/blob/main/docs/reference/index.md)
+
+## Contributing
+
+See [CONTRIBUTING.md](https://github.com/lauren-framework/lauren-jobs/blob/main/CONTRIBUTING.md) and
+[SECURITY.md](https://github.com/lauren-framework/lauren-jobs/blob/main/SECURITY.md). Do not run the
+full test suite locally: run the test files that cover your change, and let GitHub Actions run the rest.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [LICENSE](https://github.com/lauren-framework/lauren-jobs/blob/main/LICENSE).

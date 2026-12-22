@@ -26,17 +26,23 @@ from __future__ import annotations
 
 from importlib.metadata import PackageNotFoundError, version
 
-from ._adapter import NullRequestContextAdapter, RequestContextAdapter, RequestMeta
+from ._adapter import (
+    LaurenRequestContextAdapter,
+    NullRequestContextAdapter,
+    RequestContextAdapter,
+    RequestMeta,
+)
 from ._backend import JobBackend
 from ._backoff import Backoff
 from ._context import JobContext
 from ._errors import DiscardJob, JobTimeoutError, RetryJob
 from ._handlers import JobBinding, JobTable, OnJobMeta, on_job
 from ._job import JobMeta, Unique, job
-from ._module import JobsModule
+from ._module import JobsAdminModule, JobsModule
 from ._queue import JobQueue
 from ._registry import JobRegistry
 from ._runtime import JobsRuntime, attach_signals, validate_jobs
+from ._schedule import Schedule, get_schedule, schedule
 from ._settings import JobsSettings, Workers
 from ._signals import (
     JobCancelled,
@@ -47,6 +53,7 @@ from ._signals import (
     JobStarted,
     JobSucceeded,
 )
+from ._telemetry import JobsTelemetry, NullJobsTelemetry, OpenTelemetryJobsTelemetry
 from ._types import (
     HeartbeatResult,
     JobEnvelope,
@@ -88,28 +95,36 @@ __all__ = [
     "JobSucceeded",
     "JobTable",
     "JobTimeoutError",
+    "JobsAdminModule",
     # module wiring
     "JobsModule",
     # runtime and workers
     "JobsRuntime",
     "JobsSettings",
+    "JobsTelemetry",
+    "LaurenRequestContextAdapter",
     "MemoryJobBackend",
+    "NullJobsTelemetry",
     "NullRequestContextAdapter",
     "OnJobMeta",
+    "OpenTelemetryJobsTelemetry",
     # request-context seam
     "RequestContextAdapter",
     "RequestMeta",
     # control flow
     "RetryJob",
+    "Schedule",
     "Unique",
     "WorkerOptions",
     "WorkerReport",
     "WorkerSupervisor",
     "Workers",
     "attach_signals",
+    "get_schedule",
     # defining jobs
     "job",
     "on_job",
+    "schedule",
     "validate_jobs",
 ]
 

@@ -1,7 +1,7 @@
 # Two-stage hook setup. Fast hooks (whitespace, YAML/TOML/JSON syntax, ruff) run on
-# every commit because they finish in milliseconds; slower checks (type checking, unit
-# tests) run on push because they cost seconds. A commit hook that blocks for seconds
-# trains people to reach for `--no-verify`, which disables every hook at once.
+# every commit because they finish in milliseconds; type checking runs on push because
+# it costs seconds. No hook runs the test suite: that happens in GitHub Actions, and
+# locally you run the test files that cover your change (see AGENTS.md).
 default_install_hook_types: [pre-commit, pre-push]
 default_stages: [pre-commit]
 
@@ -56,19 +56,12 @@ repos:
         pass_filenames: false
         files: ^(src/lauren_jobs/.*\.py|llms-full\.txt)$
 
-      # Slow stage: these take seconds, not milliseconds, so they are pre-push only.
-      # They are deliberately whole-project (pass_filenames: false) because a type error
-      # or a test failure is rarely confined to the files that happened to change.
+      # Slow stage: this takes seconds, not milliseconds, so it is pre-push only. It is
+      # deliberately whole-project (pass_filenames: false) because a type error is rarely
+      # confined to the files that happened to change.
       - id: ty
         name: ty check
         entry: uv run ty check
-        language: system
-        pass_filenames: false
-        types: [python]
-        stages: [pre-push]
-      - id: unit-tests
-        name: unit tests
-        entry: uv run pytest tests/unit -q
         language: system
         pass_filenames: false
         types: [python]

@@ -12,6 +12,7 @@ the command CI runs byte-identical.
 
 from __future__ import annotations
 
+import os
 import pathlib
 import shutil
 
@@ -25,7 +26,16 @@ nox.options.default_venv_backend = "uv"
 # Reusing virtualenvs keeps a warm default run under a minute; the `uv sync` inside
 # every session still repairs the environment when uv.lock moves.
 nox.options.reuse_venv = "yes"
-nox.options.sessions = ["lint", "typecheck", "tests", "build_check", "prek"]
+# The full suite is deliberately not a default: it runs in GitHub Actions on `dev`.
+# Locally, run the test files that cover the change (see AGENTS.md).
+nox.options.sessions = ["lint", "typecheck", "build_check", "prek", "docs"]
+
+EXTRAS = ["redis", "postgres", "otel"]
+# server variable -> (coverage variable, module only that server can exercise)
+SERVICES = {
+    "REDIS_URL": ("LAUREN_JOBS_OMIT_REDIS", "*/lauren_jobs/backends/redis.py"),
+    "POSTGRES_DSN": ("LAUREN_JOBS_OMIT_POSTGRES", "*/lauren_jobs/backends/postgres.py"),
+}
 
 COVERAGE_ARGS = [
     "--cov=lauren_jobs",
@@ -39,15 +49,15 @@ COVERAGE_ARGS = [
 ]
 
 
-def _sync(session: nox.Session) -> None:
-    """Install the locked dev environment into the session's virtualenv."""
+def _sync(session: nox.Session, *, extras: bool = True) -> None:
+    """Install the locked dev environment (and every extra) into the session's virtualenv."""
     session.run_install(
         "uv",
         "sync",
         "--frozen",
         "--group",
         "dev",
-        "--inexact",
+        *(["--all-extras"] if extras else []),
         external=True,
     )
 
@@ -60,7 +70,12 @@ def _build(session: nox.Session) -> None:
 
 def _pytest(session: nox.Session, *args: str) -> None:
     """Run pytest with the coverage configuration the project enforces."""
-    session.run("pytest", *args, *COVERAGE_ARGS, *session.posargs)
+    env = {}
+    for server, (variable, module) in SERVICES.items():
+        if not os.environ.get(server):
+            session.warn(f"{server} is not set: {module} is neither tested nor measured")
+            env[variable] = module
+    session.run("pytest", *args, *COVERAGE_ARGS, *session.posargs, env=env)
 
 
 @nox.session(python=PRIMARY_PYTHON)
@@ -122,6 +137,44 @@ def format_check(session: nox.Session) -> None:
     """Fail, without writing, when the tree is not canonically formatted."""
     _sync(session)
     session.run("ruff", "format", "--check", "--force-exclude", *session.posargs)
+
+
+@nox.session(python=PRIMARY_PYTHON)
+def tests_extras(session: nox.Session) -> None:
+    """Check the import guards: the core works alone, each extra enables its module."""
+    _sync(session, extras=False)
+    session.run("python", "scripts/check_extras.py")
+    for extra in EXTRAS:
+        session.run_install(
+            "uv", "sync", "--frozen", "--group", "dev", "--extra", extra, external=True
+        )
+        session.run("python", "scripts/check_extras.py", extra)
+
+
+@nox.session(python=PRIMARY_PYTHON)
+def tests_services(session: nox.Session) -> None:
+    """Run the backend contract and failure tests against REDIS_URL and POSTGRES_DSN."""
+    _sync(session)
+    session.run("pytest", "tests/integration/test_services.py", *session.posargs)
+
+
+@nox.session(python=SUPPORTED_PYTHONS[0])
+def tests_lowest(session: nox.Session) -> None:
+    """Run the suite on the oldest declared version of every direct dependency."""
+    _sync(session)
+    session.run_install(
+        "uv",
+        "pip",
+        "install",
+        "--upgrade",
+        "--resolution",
+        "lowest-direct",
+        "-e",
+        f".[{','.join(EXTRAS)}]",
+        external=True,
+    )
+    session.run("uv", "pip", "list", external=True)
+    session.run("pytest", *session.posargs)
 
 
 @nox.session(python=SUPPORTED_PYTHONS)

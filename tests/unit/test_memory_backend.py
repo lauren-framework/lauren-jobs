@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
@@ -142,3 +143,93 @@ async def test_concurrent_fetchers_never_share_a_job() -> None:
     results = await asyncio.gather(*(grab(i) for i in range(8)))
     flat = [job_id for chunk in results for job_id in chunk]
     assert len(flat) == 50 and len(set(flat)) == 50
+
+
+async def test_unique_push_ignores_duplicates_through_ttl_even_after_completion() -> None:
+    clock = ManualClock()
+    backend = MemoryJobBackend(clock=clock)
+    first = _env("first", clock, unique_key="customer:1", unique_ttl=10)
+    assert await backend.push_unique([first]) == ["first"]
+    claimed = (await backend.fetch(["q"], limit=1, lease=20, worker_id="worker"))[0]
+    assert await backend.complete(claimed.id, worker_id="worker", attempt=claimed.attempt)
+    duplicate = _env("second", clock, unique_key="customer:1", unique_ttl=10)
+    assert await backend.push_unique([duplicate]) == ["first"]
+    await clock.advance(10)
+    assert await backend.push_unique([duplicate]) == ["second"]
+
+
+async def test_unique_reject_is_atomic_for_batches_and_duplicate_ids_still_rejected() -> None:
+    clock = ManualClock()
+    backend = MemoryJobBackend(clock=clock)
+    first = _env("first", clock, unique_key="same", unique_ttl=20)
+    assert await backend.push_unique([first]) == ["first"]
+    new = _env("new", clock)
+    reject = _env("reject", clock, unique_key="same", unique_ttl=20, unique_on_conflict="reject")
+    with pytest.raises(ValueError, match="unique job conflict"):
+        await backend.push_unique([new, reject])
+    assert await backend.get("new") is None
+    assert await backend.get("first") is not None
+
+
+async def test_unique_batch_ignore_resolves_later_duplicate_to_first_id() -> None:
+    clock = ManualClock()
+    backend = MemoryJobBackend(clock=clock)
+    a = _env("a", clock, unique_key="same", unique_ttl=20)
+    b = _env("b", clock, unique_key="same", unique_ttl=20)
+    assert await backend.push_unique([a, b]) == ["a", "a"]
+    assert await backend.get("b") is None
+
+
+async def test_max_concurrency_caps_running_jobs_per_type_without_blocking_other_types() -> None:
+    clock = ManualClock()
+    backend = MemoryJobBackend(clock=clock)
+    await backend.push(
+        [
+            _env("limited-a", clock, max_concurrency=1, priority=10),
+            _env("limited-b", clock, max_concurrency=1, priority=9),
+            replace(_env("other", clock, max_concurrency=1, priority=0), name="other"),
+        ]
+    )
+    first = await backend.fetch(["q"], limit=3, lease=30, worker_id="w1")
+    assert {env.id for env in first} == {"limited-a", "other"}
+    assert [env.id for env in await backend.fetch(["q"], limit=3, lease=30, worker_id="w2")] == []
+    assert await backend.complete("limited-a", worker_id="w1", attempt=1)
+    second = await backend.fetch(["q"], limit=3, lease=30, worker_id="w2")
+    assert [env.id for env in second] == ["limited-b"]
+
+
+async def test_schedule_occurrence_is_token_fenced_atomic_and_idempotent() -> None:
+    clock = ManualClock()
+    backend = MemoryJobBackend(clock=clock)
+    occurrence = clock.now()
+    env = _env("scheduled-once", clock)
+    assert not await backend.persist_schedule_occurrence("s", occurrence, env, "wrong")
+    assert await backend.acquire_scheduler_lease("leader", ttl=10)
+    assert await backend.persist_schedule_occurrence("s", occurrence, env, "leader")
+    assert await backend.persist_schedule_occurrence("s", occurrence, env, "leader")
+    assert await backend.get_schedule_cursor("s") == occurrence
+    assert len(backend.peek()) == 1
+    assert not await backend.advance_schedule_cursor(
+        "s", occurrence + timedelta(seconds=2), "stale"
+    )
+    assert await backend.advance_schedule_cursor("s", occurrence + timedelta(seconds=2), "leader")
+    assert await backend.advance_schedule_cursor("s", occurrence, "leader")
+    assert await backend.get_schedule_cursor("s") == occurrence + timedelta(seconds=2)
+    assert await backend.persist_schedule_occurrence(
+        "s", occurrence + timedelta(seconds=1), _env("stale", clock), "leader"
+    )
+    assert await backend.get("stale") is None
+    assert await backend.release_scheduler_lease("leader")
+    assert not await backend.persist_schedule_occurrence(
+        "s", occurrence + timedelta(seconds=1), _env("next", clock), "leader"
+    )
+
+
+async def test_closed_uniqueness_windows_are_dropped() -> None:
+    clock = ManualClock()
+    backend = MemoryJobBackend(clock=clock)
+    for n in range(1000):
+        await backend.push_unique([_env(f"a{n}", clock, unique_key=f"k{n}", unique_ttl=1)])
+    await clock.advance(2)
+    await backend.push_unique([_env("last", clock, unique_key="k", unique_ttl=1)])
+    assert len(backend._unique) == 1

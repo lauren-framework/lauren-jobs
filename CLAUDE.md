@@ -1,29 +1,29 @@
 # CLAUDE.md
 
 This file is read automatically by Claude Code and similar AI coding agents.
-It encodes project conventions so generated patches integrate cleanly. The framework's own
+It encodes project conventions so generated patches integrate cleanly; [AGENTS.md](AGENTS.md) is the
+authority when the two differ. The framework's own
 `CLAUDE.md` Golden Rules (strict inheritance, decorators attach metadata, `resolve_type_hints`,
 no global state) apply here too.
+
+> **Never run the full test suite locally.** Not `nox -s tests`, `nox -s coverage`, bare `pytest`,
+> `pytest tests`, nor the suite split into pieces. Run only the test files that cover your change, plus
+> the static gate (`uv run nox`: lint, typecheck, build_check, prek, docs). The full suite runs in GitHub
+> Actions: change, merge to `dev`, full CI on `dev`, green, merge `dev` to `main`, tag.
 
 ## Commands
 
 ```bash
-nox                        # lint + tests + format + build + llms_check + prek (default)
-nox -s tests_unit          # unit tests only
-nox -s tests_integration   # integration tests
-nox -s tests_extras        # verify import guards per optional-dep combo
-nox -s tests_verbose       # full suite with verbose output
-nox -s coverage            # tests + branch coverage report (target >= 95 %)
-nox -s typecheck           # mypy strict
-nox -s lint                # ruff check + format --check
-nox -s format              # ruff format + autofix
-nox -s prek                # run prek hook suite
-nox -s docs                # mkdocs build --strict
-nox -s docs_serve          # live-reload docs at localhost:8000
-nox -s llms_check          # verify llms-full.txt is in sync with __all__
-nox -s build               # build wheel + sdist into dist/
-nox -s build_check         # twine check dist/
+uv run nox                            # static gate: lint, typecheck, build_check, prek, docs
+uv run pytest tests/unit/test_x.py    # the test files that cover your change
+uv run nox -s format                  # ruff format + autofix
+uv run nox -s tests_extras            # import guards per optional extra
+uv run nox -s tests_services          # backend contract; needs REDIS_URL and POSTGRES_DSN
+uv run nox -s docs                    # regenerate the API reference, mkdocs build --strict
+uv run nox -s llms_check              # llms-full.txt is in sync with __all__
 ```
+
+CI only: `tests` (every Python and OS), `coverage` (floor 95 %, both servers), `tests_lowest`.
 
 ## Package layout
 
@@ -47,8 +47,11 @@ src/lauren_jobs/
 ├── _commands.py     ← jobs:* commands
 ├── _cli.py, __main__.py ← python -m lauren_jobs work
 ├── _signals.py      ← Job* lifecycle events
-├── _adapter.py      ← RequestContextAdapter seam (no-op today)
-├── backends/        ← memory.py, inline.py
+├── _adapter.py      ← request-context propagation into jobs
+├── _schedule.py     ← Schedule, @schedule, cron arithmetic
+├── _telemetry.py    ← optional OpenTelemetry spans
+├── _backend.py      ← JobBackend protocol
+├── backends/        ← memory.py, inline.py, redis.py, postgres.py
 ├── testing.py       ← JobsTester + run_backend_contract
 └── py.typed         ← PEP 561 marker
 tests/
@@ -61,11 +64,12 @@ tests/
 
 1. Every new public name goes in `__all__`, `llms-full.txt` and `scripts/generate_api_docs.py`.
 2. At-least-once delivery: never add wording or behaviour that implies exactly-once.
-3. Use only public lauren 1.13.0 API; list gaps under "Needs from core" in the PR.
+3. Use only public lauren 1.14.0 API; list gaps under "Needs from core" in the PR.
 4. Startup validates, runtime dispatches: binding errors are `StartupError` (`jobs_*` reasons).
-5. Deterministic tests: `ManualClock`, events, generous timeouts; no tight sleeps; no external services.
+5. Deterministic tests: `ManualClock`, events, generous timeouts; no tight sleeps. Only
+   `tests/integration/test_services.py` needs servers.
 6. `functools.wraps(f)` on every decorator wrapper.
-7. `nox` must be green before merging.
+7. `uv run nox` must be green before merging to `dev`; the full suite runs there, never locally.
 
 ## Adding a new public symbol
 
@@ -79,5 +83,5 @@ tests/
 
 1. Implement the `JobBackend` protocol in `src/lauren_jobs/backends/`
 2. Run `lauren_jobs.testing.run_backend_contract` against it (parametrise over `BACKEND_CONTRACT_CHECKS`)
-3. Mark tests that need external services with `@pytest.mark.integration`
-4. Add the extra to `pyproject.toml`, `noxfile.py` (`tests_extras`) and `tests.yml`
+3. Add it to `tests/integration/test_services.py` and to the service containers in `tests.yml`
+4. Add the extra to `pyproject.toml`, `EXTRAS` in `noxfile.py` and `scripts/check_extras.py`
