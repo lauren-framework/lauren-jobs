@@ -19,29 +19,36 @@ requires-python = ">=3.11"
 authors = [{ name = "Lauren Contributors" }]
 keywords = ["lauren", "lauren-jobs", "jobs", "background-jobs"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
+    "Framework :: AsyncIO",
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: System :: Distributed Computing",
     "Typing :: Typed",
 ]
 
 # Runtime requirements only. Keep this list short; optional backends belong in
 # [project.optional-dependencies], development tooling in [dependency-groups] below.
 dependencies = [
-    "lauren>=1.13.0",
+    # 1.14.0 introduced the request-context API the default adapter uses.
+    "lauren>=1.14.0",
     "anyio>=4.0",
 ]
 
 [project.optional-dependencies]
-redis = ["redis>=5.0"]
+redis = ["redis>=5.0.1"]
 postgres = ["asyncpg>=0.29"]
 otel = ["opentelemetry-api>=1.20"]
 
 [project.urls]
 Homepage      = "https://github.com/lauren-framework/lauren-jobs"
-Documentation = "https://lauren-jobs.lauren-py.dev"
+Documentation = "https://github.com/lauren-framework/lauren-jobs/tree/main/docs"
 Repository    = "https://github.com/lauren-framework/lauren-jobs"
 Changelog     = "https://github.com/lauren-framework/lauren-jobs/blob/main/CHANGELOG.md"
 
@@ -123,7 +130,7 @@ asyncio_default_fixture_loop_scope = "function"
 asyncio_default_test_loop_scope = "function"
 markers = [
     "unit: fast, isolated tests with no I/O",
-    "integration: tests that wire components together",
+    "integration: tests that wire components together (some need REDIS_URL / POSTGRES_DSN)",
 ]
 
 # ── Coverage ─────────────────────────────────────────────────────────────────
@@ -133,6 +140,11 @@ branch = true
 # names, and a path here would make every source lookup miss.
 source = ["lauren_jobs"]
 relative_files = true
+# The Redis and PostgreSQL backends are mostly Lua and SQL, so only a real server can
+# exercise them. A nox session without a server leaves the matching module out (it sets
+# these variables and says so); the CI "coverage" job has both servers and measures
+# everything against the same floor.
+omit = ["${LAUREN_JOBS_OMIT_REDIS-none}", "${LAUREN_JOBS_OMIT_POSTGRES-none}"]
 
 [tool.coverage.report]
 # The suite's existing policy requires at least 95% branch coverage.
