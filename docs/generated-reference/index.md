@@ -568,6 +568,36 @@ It does not support long-running workers (``supports_workers`` is ``False``),
 and every envelope ever pushed is kept in :attr:`history` for assertions.
 
 
+#### `RedisJobBackend`
+
+```python
+class RedisJobBackend(client: 'Any' = None, *, url: 'str | None' = None, namespace: 'str' = 'lauren-jobs') -> 'None'
+```
+
+A durable, shared backend on Redis 6.2 or newer; pass a ``redis.asyncio.Redis`` client or a ``url``.
+
+A client created from ``url`` is closed with the app; an injected ``client``
+stays yours. ``namespace`` prefixes every key, so several apps can share one
+database. Durability is Redis's own: enable AOF persistence and use
+``maxmemory-policy noeviction``, or jobs can be lost by Redis itself.
+
+
+#### `PostgresJobBackend`
+
+```python
+class PostgresJobBackend(pool: 'Any' = None, *, dsn: 'str | None' = None, table: 'str' = 'lauren_jobs', create_tables: 'bool' = True) -> 'None'
+```
+
+A durable, shared backend on PostgreSQL 14 or newer; pass an ``asyncpg`` pool or a ``dsn``.
+
+A pool created from ``dsn`` is closed with the app; an injected ``pool`` stays
+yours. ``table`` names the job table; ``<table>_unique`` and
+``<table>_scheduler`` sit beside it, so apps using different tables are fully
+independent. The tables are created on first use. Pass ``create_tables=False``
+when the application role may not run DDL, and apply :meth:`schema_sql` from a
+migration instead.
+
+
 ## Signals
 
 
@@ -636,7 +666,30 @@ class JobCancelled(timestamp: 'float' = <factory>, job_id: 'str' = '', name: 'st
 The job was cancelled before it finished.
 
 
-## Request-context seam
+## Request context
+
+
+### `LaurenRequestContextAdapter`
+
+```python
+class LaurenRequestContextAdapter() -> 'None'
+```
+
+The default adapter: lauren's request context (``kind="job"`` while a job runs).
+
+``capture`` reads the request id and trace of the current
+:class:`lauren.RequestContext`. ``activate`` opens
+``app.context_scope("job", ...)`` with them; a job enqueued outside a request
+gets a fresh request id on first use.
+
+
+### `NullRequestContextAdapter`
+
+```python
+class NullRequestContextAdapter()
+```
+
+Opts out: captures nothing, activates nothing.
 
 
 ### `RequestContextAdapter`
@@ -647,23 +700,19 @@ class RequestContextAdapter(*args, **kwargs)
 
 Reads correlation data at enqueue time and re-establishes it around a job run.
 
+An adapter with a ``bind(app)`` method is given the app when it starts.
+
 
 ### `RequestMeta`
 
 ```python
-class RequestMeta(request_id: 'str | None' = None, traceparent: 'str | None' = None) -> None
+class RequestMeta(request_id: 'str | None' = None, traceparent: 'str | None' = None, job_name: 'str | None' = None, handler: 'str | None' = None) -> None
 ```
 
 The correlation data a job carries from the request that enqueued it.
 
-
-### `NullRequestContextAdapter`
-
-```python
-class NullRequestContextAdapter()
-```
-
-The default adapter: captures nothing, activates nothing.
+``job_name`` and ``handler`` describe the running job; they are set for
+``activate`` only.
 
 
 ## Telemetry
@@ -745,4 +794,3 @@ Raises ``AssertionError`` naming the broken rule::
             advance=clock.advance,
             checks=[check],
         )
-

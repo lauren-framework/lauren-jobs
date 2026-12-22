@@ -72,7 +72,15 @@ _SECTIONS: list[tuple[str, list[str]]] = [
     ),
     (
         "Backends",
-        ["JobBackend", "JobEnvelope", "HeartbeatResult", "MemoryJobBackend", "InlineJobBackend"],
+        [
+            "JobBackend",
+            "JobEnvelope",
+            "HeartbeatResult",
+            "MemoryJobBackend",
+            "InlineJobBackend",
+            "backends.redis.RedisJobBackend",
+            "backends.postgres.PostgresJobBackend",
+        ],
     ),
     (
         "Signals",
@@ -86,7 +94,15 @@ _SECTIONS: list[tuple[str, list[str]]] = [
             "JobCancelled",
         ],
     ),
-    ("Request-context seam", ["RequestContextAdapter", "RequestMeta", "NullRequestContextAdapter"]),
+    (
+        "Request context",
+        [
+            "LaurenRequestContextAdapter",
+            "NullRequestContextAdapter",
+            "RequestContextAdapter",
+            "RequestMeta",
+        ],
+    ),
     ("Telemetry", ["JobsTelemetry", "NullJobsTelemetry", "OpenTelemetryJobsTelemetry"]),
 ]
 
@@ -117,8 +133,9 @@ def _format_symbol(dotted: str) -> str:
     try:
         mod = importlib.import_module(mod_path)
         obj = getattr(mod, name)
-    except (ImportError, AttributeError):
-        return f"<!-- could not import {dotted} -->\n"
+    except (ImportError, AttributeError) as exc:
+        # A silent placeholder would publish a reference with a hole in it.
+        raise SystemExit(f"cannot document {dotted}: {exc}") from exc
 
     lines: list[str] = []
 

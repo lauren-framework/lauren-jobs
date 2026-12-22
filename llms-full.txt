@@ -1,6 +1,6 @@
 # lauren-jobs — complete reference
 
-Package `lauren_jobs` 0.1.0. Requires `lauren>=1.13.0`, `anyio>=4`. Everything below is importable
+Package `lauren_jobs`. Requires `lauren>=1.14.0`, `anyio>=4`. Everything below is importable
 from `lauren_jobs` unless a module is named. Delivery is **at-least-once**.
 
 ---
@@ -11,14 +11,16 @@ from `lauren_jobs` unless a module is named. Delivery is **at-least-once**.
 
 ```python
 def job(*, name=None, queue=None, max_attempts=3, backoff=None, timeout=None, unique=None,
-        priority=0, retry_on=(Exception,), discard_on=(), lease=None) -> Callable[[C], C]
+        priority=0, retry_on=(Exception,), discard_on=(), lease=None, version=1, upgrades=None,
+        max_concurrency=None) -> Callable[[C], C]
 ```
 
 Class decorator for a payload class (dataclass, `TypedDict`, `NamedTuple`, `msgspec.Struct`, pydantic
 model). Attaches a `JobMeta` to the class's own `__dict__["__lauren_job__"]` and returns the class
 unchanged. Must be called with parentheses. `name` pins the wire name (default `module.QualName`); `queue`
 defaults to the module's `default_queue`; `max_attempts` counts deliveries; `timeout` and `lease` are seconds
-or `timedelta`; `retry_on` / `discard_on` are exception classes. A subclass of a job payload is not a job
+or `timedelta`; `retry_on` / `discard_on` are exception classes. `max_concurrency` caps running deliveries of the type
+across all workers of the backend. `version` and `upgrades={1: fn, ...}` migrate stored payloads step by step. A subclass of a job payload is not a job
 unless decorated again. Bad options raise `DecoratorUsageError`.
 
 ### `Schedule`
@@ -27,16 +29,20 @@ unless decorated again. Bad options raise `DecoratorUsageError`.
 Schedule(payload, cron=None, tz="UTC", every=None)
 ```
 
-Pure recurring-schedule definition accepting exactly one of five-field `cron=` or `every=` (seconds or `timedelta`). `next_after(aware_datetime)` computes the next UTC occurrence; `due_after(last_occurrence, now, grace=...)` returns a due occurrence within grace or skips stale occurrences. `occurrence_key(occurrence)` gives a stable hash. This model does not persist schedules, enqueue jobs, or coordinate leaders.
+Pure recurring-schedule definition accepting exactly one of five-field `cron=` or `every=` (seconds or `timedelta`). `next_after(aware_datetime)` computes the next UTC occurrence; `due_after(last_occurrence, now, grace=...)` returns a due occurrence within grace or skips stale occurrences. `occurrence_key(occurrence)` gives a stable hash. `latest_due(cursor, now)` is what the runtime uses: the newest occurrence after `cursor`, or `None` when nothing is due or it is over five minutes late.
 
 ### `schedule` and `get_schedule`
 
 `@schedule(cron=..., tz="UTC")` or `@schedule(every=...)` attaches a `Schedule` directly to a payload class. `get_schedule(cls)` reads only that class's own metadata.
+The payload class must be constructible without arguments. When the app starts, a leader (elected through the backend) enqueues
+due occurrences once each. A new cron schedule waits for its next occurrence, a new interval runs at once; missed occurrences
+collapse to the latest and are skipped when over five minutes late. A schedule that can never run raises `StartupError`
+`jobs_bad_schedule`.
 
 ### `JobMeta`
 
 Frozen dataclass of everything `@job` recorded: `name`, `queue`, `max_attempts`, `backoff`, `timeout`,
-`unique`, `priority`, `retry_on`, `discard_on`, `lease`.
+`unique`, `priority`, `retry_on`, `discard_on`, `lease`, `version`, `upgrades`, `max_concurrency`.
 
 ### `on_job`
 
@@ -58,9 +64,9 @@ Frozen dataclass attached to a handler method: `job_type`.
 Unique(key: Callable[[Any], str], ttl: timedelta, on_conflict: Literal["ignore", "reject"] = "ignore")
 ```
 
-De-duplication policy for `@job(unique=...)`. Validated and the key is recorded on the envelope, but
-**not enforced in 0.1.0** (duplicates are not suppressed; startup logs a warning). Enforcement ships with
-the Redis backend in 0.2.0.
+De-duplication policy for `@job(unique=...)`, enforced atomically by every built-in backend. Jobs with the same name
+and key within `ttl` of the first enqueue are duplicates, even after the first one finished. `ignore` returns a
+reference to the first job; `reject` raises `ValueError` and stores nothing.
 
 ### `Backoff`
 
@@ -111,8 +117,8 @@ await queue.wait(ref_or_id, timeout=None) -> JobRecord
 ```
 
 `type(payload)` selects the job; pass `job=` for `TypedDict` payloads. `delay` and `run_at` (aware datetime)
-are mutually exclusive. An unregistered payload type raises `TypeError`; bad `delay` / `run_at` raise
-`ValueError`. `cancel` cancels `scheduled` / `queued` jobs and flags `running` ones (`ctx.cancelled`). `wait` returns the terminal `JobRecord` (including dead/cancelled) or raises `TimeoutError`; an unknown id raises `LookupError`.
+are mutually exclusive. An unregistered payload type or a non-integer `priority` raises `TypeError`; a bad `delay`,
+`run_at` or `queue` raises `ValueError`. `cancel` cancels `scheduled` / `queued` jobs and flags `running` ones (`ctx.cancelled`). `wait` returns the terminal `JobRecord` (including dead/cancelled) or raises `TimeoutError`; an unknown id raises `LookupError`.
 
 ### `JobRef`
 
@@ -122,7 +128,7 @@ Frozen dataclass returned by `enqueue`: `id`, `name`, `queue`, `state`.
 
 Frozen dataclass: `id`, `name`, `queue`, `state`, `attempt`, `max_attempts`, `priority`, `enqueued_at`,
 `run_at`, `started_at`, `finished_at`, `last_error`, `worker_id`, `lease_expires_at`, `cancel_requested`,
-`payload_json`, `result`, `request_id`, `traceparent`, `payload` (decoded when the type is known).
+`payload_json`, `payload_version`, `result`, `request_id`, `traceparent`, `payload` (decoded when the type is known).
 
 ### `JobState`
 
@@ -151,11 +157,13 @@ Immutable allow-list of the `jobs=[...]` types: `meta_for(type)`, `queue_for(typ
 
 ```python
 JobsModule.for_root(*, backend=None, jobs=(), embedded_workers=None, default_queue="default",
-                    lease=60.0, poll_interval=1.0, clock=None, request_context=None, commands=True) -> type
+                    lease=60.0, poll_interval=1.0, clock=None, request_context=None, telemetry=None,
+                    commands=True, keep_results=10_000) -> type
 JobsModule.for_root_async(*, backend_factory, injects=(), imports=(), jobs=(), embedded_workers=None,
                           default_queue="default", lease=60.0, poll_interval=1.0, clock=None,
-                          request_context=None, commands=True) -> type
-JobsModule.for_testing(*, jobs=(), clock=None, mode="collect", default_queue="default") -> type
+                          request_context=None, telemetry=None, commands=True, keep_results=10_000) -> type
+JobsModule.for_testing(*, jobs=(), clock=None, mode="collect", default_queue="default",
+                       telemetry=None, keep_results=10_000) -> type
 ```
 
 Returns a `@module` class for `imports=[...]`; import it once per app. Exports `JobQueue`, `JobRegistry`,
@@ -164,7 +172,8 @@ sync or async factory through DI (`injects` tokens passed positionally; `imports
 `for_testing` uses an `InlineJobBackend` and a `ManualClock` and registers `JobsTester`. Option errors raise
 `StartupError` with `detail["reason"]` in the `jobs_*` family: `jobs_unregistered_type`, `jobs_duplicate_name`,
 `jobs_missing_handler`, `jobs_ambiguous_handler`, `jobs_bad_handler_signature`, `jobs_bad_payload`,
-`jobs_bad_schedule` (reserved), `jobs_config`.
+`jobs_bad_schedule`, `jobs_config`. `keep_results` bounds how many finished jobs stay readable; dead jobs are kept until
+purged.
 
 ### `JobsAdminModule`
 
@@ -173,7 +182,7 @@ sync or async factory through DI (`injects` tokens passed positionally; `imports
 ### `JobsSettings`
 
 Frozen dataclass of the resolved module options: `default_queue`, `lease`, `poll_interval`, `clock`,
-`request_context`, `embedded_workers`.
+`request_context`, `embedded_workers`, `telemetry`, `keep_results`.
 
 ### `Workers`
 
@@ -230,7 +239,7 @@ Frozen dataclass of resolved worker settings: `queues` (pairs of name and weight
 ### `WorkerSupervisor`
 
 One worker: `await run() -> WorkerReport`, `request_stop()`, `wake()`, `worker_id`, `running`, `stopping`.
-Heartbeats every `lease / 3`; on stop it waits up to `drain_timeout` then releases remaining leases.
+Heartbeats every third of the shortest lease it holds; on stop it waits up to `drain_timeout` then releases remaining leases.
 
 ### `WorkerReport`
 
@@ -242,9 +251,11 @@ Heartbeats every `lease / 3`; on stop it waits up to `drain_timeout` then releas
 
 ### `JobBackend`
 
-Runtime-checkable `Protocol`: attributes `name`, `shared`, `supports_workers`; methods `push`, `fetch`,
-`heartbeat`, `complete`, `fail`, `release`, `cancel`, `get`, `promote_scheduled`, `dead`, `requeue_dead`,
-`stats`. Calls on a leased job are fenced by `worker_id` and `attempt`. Prove a new backend with
+Runtime-checkable `Protocol`: attributes `name`, `shared`, `supports_workers`; async methods `push`, `push_unique`,
+`fetch`, `heartbeat`, `complete`, `fail`, `release`, `cancel`, `get`, `promote_scheduled`, `dead`, `requeue_dead`,
+`stats`, `acquire_scheduler_lease`, `renew_scheduler_lease`, `release_scheduler_lease`, `get_schedule_cursor`,
+`set_schedule_cursor`, `advance_schedule_cursor`, `persist_schedule_occurrence`. Optional: `startup()`, `aclose()`,
+`use_clock(clock)`, `set_keep_results(count)`, `purge_dead()`. Calls on a leased job are fenced by `worker_id` and `attempt`. Prove a new backend with
 `lauren_jobs.testing.run_backend_contract`.
 
 ### `JobEnvelope`
@@ -265,6 +276,29 @@ MemoryJobBackend(*, clock=None, max_finished=10_000)
 
 Thread-safe in-process backend with delays, retries and leases. Not durable and not shared:
 `python -m lauren_jobs work` refuses it unless `--allow-private-backend`.
+
+### `RedisJobBackend`
+
+```python
+from lauren_jobs.backends.redis import RedisJobBackend  # lauren-jobs[redis]
+RedisJobBackend(client=None, *, url=None, namespace="lauren-jobs")
+```
+
+Durable and shared. Exactly one of `client` (a `redis.asyncio.Redis`, stays yours) or `url` (closed with the app).
+`namespace` isolates applications. Needs AOF persistence and `maxmemory-policy noeviction`. Tested on Redis 6.2 to 8.
+
+### `PostgresJobBackend`
+
+```python
+from lauren_jobs.backends.postgres import PostgresJobBackend  # lauren-jobs[postgres]
+PostgresJobBackend(pool=None, *, dsn=None, table="lauren_jobs", create_tables=True)
+PostgresJobBackend.schema_sql(table="lauren_jobs") -> str
+```
+
+Durable and shared. Exactly one of `pool` (an `asyncpg` pool, stays yours) or `dsn` (closed with the app). Creates
+`<table>`, `<table>_unique` and `<table>_scheduler` on first use; with `create_tables=False` apply `schema_sql()` in a
+migration. `table` is a plain identifier of at most 50 characters. Enqueueing is its own transaction. Tested on
+PostgreSQL 14 to 18.
 
 ### `InlineJobBackend`
 
@@ -312,23 +346,25 @@ Base: `job_id`, `name`, `queue`, `request_id`, `traceparent`.
 
 ---
 
-## Request-context seam
+## Request context
 
-### `RequestContextAdapter`
+### `LaurenRequestContextAdapter`
 
-Protocol: `capture() -> RequestMeta` (at enqueue) and `activate(meta) -> ContextManager` (around each
-execution). Pass to `JobsModule.for_root(request_context=...)`.
-
-### `RequestMeta`
-
-`request_id`, `traceparent`.
+The default. Stores the current lauren request id and trace with the job and opens `app.context_scope("job", ...)`
+around each execution, so `lauren.current_context()` works in a handler (`kind == "job"`).
 
 ### `NullRequestContextAdapter`
 
-Default; captures and activates nothing. Core 1.13 has no request-context API, so `request_id` /
-`traceparent` are only set when passed to `enqueue(...)`.
+Captures and activates nothing: pass it as `JobsModule.for_root(request_context=...)` to turn propagation off.
 
----
+### `RequestContextAdapter`
+
+Protocol: `capture() -> RequestMeta` (at enqueue) and `activate(meta) -> ContextManager` (around each execution).
+An optional `bind(app)` is called when the app starts.
+
+### `RequestMeta`
+
+`request_id`, `traceparent`, and for `activate` only `job_name`, `handler`.
 
 ---
 
@@ -358,7 +394,8 @@ Shared contract suite for any `JobBackend`; `BACKEND_CONTRACT_CHECKS` lists the 
 
 `python -m lauren_jobs work TARGET [--queues a,b] [-c N] [--drain-timeout S] [--lease S] [--stop-when-empty]
 [--allow-private-backend]`. Commands (via `python -m lauren exec TARGET ...`): `jobs:work`, `jobs:status
-[--queue]`, `jobs:dead [--name] [--limit]`, `jobs:retry-dead [--name | --id ID ...]`, `jobs:cancel ID`.
+[--queue]`, `jobs:dead [--name] [--limit]`, `jobs:retry-dead [--name | --id ID ...]`, `jobs:cancel ID`, and
+`jobs:purge-dead` with `JobsAdminModule`.
 
 ## Common errors
 

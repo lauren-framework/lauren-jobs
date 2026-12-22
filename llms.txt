@@ -1,9 +1,9 @@
 # lauren-jobs
 
-> Durable background jobs for the Lauren web framework: typed payloads, DI-aware handlers, retries with backoff, timeouts, dead letters, leases and pluggable backends.
+> Durable background jobs for the Lauren web framework: typed payloads, DI-aware handlers, retries with backoff, timeouts, dead letters, leases, recurring schedules, and Redis, PostgreSQL and in-memory backends.
 
-lauren-jobs (0.1.0) is a companion package for [Lauren](https://github.com/lauren-framework/lauren-framework)
-(`lauren>=1.13.0`). A payload is plain data marked with `@job(...)`; its handler is an
+lauren-jobs is a companion package for [Lauren](https://github.com/lauren-framework/lauren-framework)
+(`lauren>=1.14.0`). A payload is plain data marked with `@job(...)`; its handler is an
 `@on_job(PayloadType)` method on an ordinary `@injectable` provider (constructor DI). Application
 code enqueues through the injectable `JobQueue`. Workers run inside the web process
 (`embedded_workers=Workers(...)`) or as a separate process (`python -m lauren_jobs work pkg.mod:AppModule`
@@ -12,7 +12,7 @@ DI scope. **Delivery is at-least-once: handlers must be idempotent.**
 
 ## Quick start
 
-    pip install lauren-jobs
+    pip install lauren-jobs            # extras: [redis], [postgres], [otel]
 
     @job(queue="emails", max_attempts=3)
     @dataclass(frozen=True)
@@ -37,18 +37,19 @@ DI scope. **Delivery is at-least-once: handlers must be idempotent.**
 - `JobQueue`, `JobRef`, `JobRecord`, `JobState`, `JobError`, `JobErrorCode`, `JobRegistry` — enqueue and inspect
 - `JobsModule` (`for_root`, `for_root_async`, `for_testing`), `JobsAdminModule`, `JobsSettings`, `Workers`, `validate_jobs`, `attach_signals`
 - `JobsRuntime`, `JobTable`, `JobBinding`, `WorkerOptions`, `WorkerSupervisor`, `WorkerReport` — runtime and workers
-- `JobBackend`, `JobEnvelope`, `HeartbeatResult`, `MemoryJobBackend`, `InlineJobBackend` — backends
+- `JobBackend`, `JobEnvelope`, `HeartbeatResult`, `MemoryJobBackend`, `InlineJobBackend` — backends; `lauren_jobs.backends.redis.RedisJobBackend` and `lauren_jobs.backends.postgres.PostgresJobBackend` are the durable ones
 - `JobEnqueued`, `JobStarted`, `JobSucceeded`, `JobFailed`, `JobDead`, `JobCancelled`, `JobEvent` — signals
-- `RequestContextAdapter`, `RequestMeta`, `NullRequestContextAdapter` — request-context seam (no-op today)
+- `LaurenRequestContextAdapter` (default), `NullRequestContextAdapter`, `RequestContextAdapter`, `RequestMeta` — request id and trace propagation
+- `JobsTelemetry`, `NullJobsTelemetry`, `OpenTelemetryJobsTelemetry` — optional spans
 - `lauren_jobs.testing`: `JobsTester`, `run_backend_contract`, `BACKEND_CONTRACT_CHECKS`
 
-## Not in 0.1.0
+## Not available
 
-Redis and Postgres backends, enforced `unique=`, recurring `Schedule`, `keep_results` / `wait()`,
-`JobsAdminModule`, payload versioning, request-context propagation (the adapter is a no-op).
+Exactly-once execution, enqueueing inside your own database transaction, push wake-ups for workers in other
+processes (they poll). Dead jobs stay until `jobs:retry-dead` or `jobs:purge-dead`.
 
 ## Links
 
 - Full reference: https://raw.githubusercontent.com/lauren-framework/lauren-jobs/main/llms-full.txt
-- Docs: https://github.com/lauren-framework/lauren-jobs
+- Docs: https://github.com/lauren-framework/lauren-jobs/tree/main/docs
 - Source: src/lauren_jobs/

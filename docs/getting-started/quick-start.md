@@ -96,7 +96,8 @@ asyncio.run(main())
    and marked it `succeeded`.
 
 `MemoryJobBackend` is not durable: a restart loses its jobs. It is the default for development and
-single-process apps. A durable backend is planned for 0.2.0.
+single-process apps. For production choose Redis or PostgreSQL: see
+[Backends](../guides/backends.md).
 
 ## What's next
 

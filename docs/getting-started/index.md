@@ -13,7 +13,7 @@ process dies) when losing the work would hurt.
 ## Prerequisites
 
 - Python 3.11+
-- A Lauren application (`pip install lauren`, version 1.13.0 or newer)
+- A Lauren application (`pip install lauren`, version 1.14.0 or newer)
 
 ## Next steps
 

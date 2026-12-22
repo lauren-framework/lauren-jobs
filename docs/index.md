@@ -23,11 +23,13 @@ pip install lauren-jobs
 | [Getting started](getting-started/index.md) | Install and run your first job |
 | [Defining jobs](guides/defining-jobs.md) | `@job`, `@on_job`, retries, timeouts, control flow, idempotency |
 | [Workers](guides/workers.md) | Embedded workers, the worker process, leases, drain, commands, signals |
-| [Scheduling](guides/scheduling.md) | Delays, `run_at`, retry timing; what is deferred |
-| [Backends](guides/backends.md) | Memory and inline backends, the backend protocol, the contract suite |
+| [Scheduling](guides/scheduling.md) | Delays, `run_at`, retry timing, recurring schedules |
+| [Backends](guides/backends.md) | Redis, PostgreSQL, memory; retention; writing your own |
 | [Testing](guides/testing.md) | `JobsModule.for_testing()` and `JobsTester` |
 | [API reference](reference/index.md) | Every public symbol |
 
-## Status
+## What it does not do
 
-The package is pre-release. Redis support (`lauren-jobs[redis]`), enforced uniqueness, pure recurring-schedule definitions, `JobQueue.wait()`, configurable result retention, and `JobsAdminModule` are implemented. Automatic recurring execution and distributed schedule leadership are not implemented. Postgres support and request-context propagation remain separate roadmap work.
+- Exactly-once execution. No queue can promise it; make handlers idempotent.
+- Enqueue inside your own database transaction.
+- Wake idle workers in other processes: they poll.
