@@ -1,7 +1,6 @@
-"""Pure recurring-schedule definitions and occurrence calculations.
+"""Pure recurring-schedule definitions and occurrence calculations (private).
 
-This module does not persist schedules, enqueue jobs, or provide a distributed
-leader lock. Those responsibilities belong to a future scheduler/backend layer.
+Persistence, leadership and enqueueing live in ``JobsRuntime`` and the backends.
 """
 
 from __future__ import annotations
@@ -10,13 +9,16 @@ import hashlib
 import json
 import math
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, TypeVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from lauren.exceptions import DecoratorUsageError
 
 SCHEDULE_META = "__lauren_schedule__"
+#: An occurrence later than this (downtime, a paused process) is skipped, not replayed.
+GRACE = timedelta(minutes=5)
+_SEARCH_DAYS = 366 * 8
 C = TypeVar("C", bound=type)
 
 
@@ -105,32 +107,79 @@ class Schedule:
             return instant_utc + self.every
         assert self.cron is not None
         minutes, hours, days, months, weekdays = _parse_cron(self.cron)
+        _, _, day_text, _, weekday_text = self.cron.split()
         zone = ZoneInfo(self.tz)
-        candidate = instant_utc.replace(second=0, microsecond=0) + timedelta(minutes=1)
-        day_text = self.cron.split()[2]
-        weekday_text = self.cron.split()[4]
-        day_wild = day_text == "*"
-        weekday_wild = weekday_text == "*"
-        seen_local: set[tuple[int, int, int, int, int]] = set()
-        # Search UTC minutes: gaps have no candidates; a repeated wall minute is emitted once.
-        for _ in range(60 * 24 * 366 * 8):
-            local = candidate.astimezone(zone)
-            cron_weekday = (local.weekday() + 1) % 7
-            day_match = local.day in days
-            weekday_match = cron_weekday in weekdays or (cron_weekday == 0 and 7 in weekdays)
-            calendar_match = (
-                day_match if weekday_wild else weekday_match if day_wild
-                else day_match or weekday_match
-            )
-            local_key = (local.year, local.month, local.day, local.hour, local.minute)
-            if (
-                local.minute in minutes and local.hour in hours and local.month in months
-                and calendar_match and local_key not in seen_local
-            ):
-                return candidate
-            seen_local.add(local_key)
-            candidate += timedelta(minutes=1)
+        day = instant_utc.astimezone(zone).date()
+        # Walk local calendar days, not minutes: a yearly schedule stays cheap enough to
+        # evaluate on the event loop.
+        for _ in range(_SEARCH_DAYS):
+            if day.month in months:
+                day_match = day.day in days
+                cron_weekday = (day.weekday() + 1) % 7
+                weekday_match = cron_weekday in weekdays or (cron_weekday == 0 and 7 in weekdays)
+                if weekday_text == "*":
+                    matches = day_match
+                elif day_text == "*":
+                    matches = weekday_match
+                else:
+                    matches = day_match or weekday_match
+                if matches:
+                    found = self._first_on(day, hours, minutes, zone, instant_utc)
+                    if found is not None:
+                        return found
+            day += timedelta(days=1)
         raise ValueError("cron has no occurrence in the next eight years")
+
+    @staticmethod
+    def _first_on(
+        day: date, hours: frozenset[int], minutes: frozenset[int], zone: ZoneInfo, after: datetime
+    ) -> datetime | None:
+        """The first matching instant of a local ``day`` strictly later than ``after``.
+
+        A wall time skipped by a clock change does not exist and is left out; one
+        that happens twice runs the first time only (``fold=0``).
+        """
+        # Existing wall times map to increasing instants, so the first hit is the earliest.
+        for hour in sorted(hours):
+            if datetime.combine(day, time(hour, 59), tzinfo=zone).astimezone(UTC) <= after:
+                continue
+            for minute in sorted(minutes):
+                local = datetime.combine(day, time(hour, minute), tzinfo=zone)
+                candidate = local.astimezone(UTC)
+                exists = candidate.astimezone(zone).replace(tzinfo=None) == local.replace(
+                    tzinfo=None
+                )
+                if exists and candidate > after:
+                    return candidate
+        return None
+
+    def latest_due(
+        self, cursor: datetime | None, now: datetime, grace: timedelta = GRACE
+    ) -> datetime | None:
+        """The newest occurrence in ``(cursor, now]``, or ``None`` when nothing is due.
+
+        Older ones are never replayed. A cron occurrence later than ``grace`` is not
+        reported at all; an interval one is, so that the caller can move its cursor
+        and keep the phase. Without a cursor (the schedule was never seen before) an
+        interval is due at once and a cron schedule waits for its next occurrence.
+        """
+        now = now.astimezone(UTC)
+        if self.every is not None:
+            assert isinstance(self.every, timedelta)
+            if cursor is None:
+                return now
+            periods = (now - cursor) // self.every
+            return cursor.astimezone(UTC) + periods * self.every if periods >= 1 else None
+        # Occurrences are at least a minute apart, so this loop is bounded by the grace period.
+        if cursor is None:
+            return None
+        start = max(now - grace - timedelta(microseconds=1), cursor.astimezone(UTC))
+        latest: datetime | None = None
+        candidate = self.next_after(start)
+        while candidate <= now:
+            latest = candidate
+            candidate = self.next_after(candidate)
+        return latest
 
     def occurrence_key(self, occurrence: datetime) -> str:
         """Stable key for one scheduled instant (same definition and instant => same key)."""
@@ -148,7 +197,7 @@ class Schedule:
         self,
         last_occurrence: datetime | None,
         now: datetime,
-        grace: timedelta = timedelta(minutes=5),
+        grace: timedelta = GRACE,
     ) -> datetime | None:
         """Return the next occurrence only if due and within grace; otherwise None.
 

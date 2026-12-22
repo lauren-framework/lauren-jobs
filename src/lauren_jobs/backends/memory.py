@@ -7,11 +7,12 @@ import threading
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from lauren.scheduling import Clock, SystemClock
 
 from .._types import HeartbeatResult, JobEnvelope, JobError, JobErrorCode, JobRecord, JobState
+from ._shared import check_keep_results, require_aware
 
 
 @dataclass(slots=True)
@@ -68,12 +69,13 @@ class MemoryJobBackend:
         self._heaps = _Heaps()
         self._finished: OrderedDict[str, None] = OrderedDict()
         self._dead: dict[str, None] = {}
+        self._running: dict[str, None] = {}
         self._unique: dict[tuple[str, str], tuple[str, datetime]] = {}
+        self._unique_sweep_at = 1000
         self._seq = 0
         self._ticket = 0
         self._scheduler_lease: tuple[str, datetime] | None = None
         self._schedule_cursors: dict[str, datetime] = {}
-        self._schedule_occurrences: dict[tuple[str, datetime], str] = {}
 
     # -- clock -----------------------------------------------------------
 
@@ -84,8 +86,7 @@ class MemoryJobBackend:
 
     def set_keep_results(self, limit: int) -> None:
         """Set the bounded retention for terminal non-dead records."""
-        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
-            raise ValueError(f"keep_results must be an integer >= 0, got {limit!r}")
+        check_keep_results(limit)
         with self._lock:
             self._max_finished = limit
             while len(self._finished) > limit:
@@ -104,12 +105,14 @@ class MemoryJobBackend:
         return self._ticket
 
     def _enqueue_ready(self, row: _Row) -> None:
+        self._running.pop(row.env.id, None)
         row.state = JobState.QUEUED
         row.version += 1
         heap = self._heaps.ready.setdefault(row.env.queue, [])
         heapq.heappush(heap, (-row.env.priority, row.seq, row.version, row.env.id))
 
     def _enqueue_scheduled(self, row: _Row, run_at: datetime) -> None:
+        self._running.pop(row.env.id, None)
         row.state = JobState.SCHEDULED
         row.run_at = run_at
         row.version += 1
@@ -123,6 +126,7 @@ class MemoryJobBackend:
         )
 
     def _finish(self, row: _Row, state: JobState, now: datetime) -> None:
+        self._running.pop(row.env.id, None)
         row.state = state
         row.finished_at = now
         row.worker_id = None
@@ -211,6 +215,9 @@ class MemoryJobBackend:
         """Atomically enqueue unique jobs and return their inserted/existing IDs."""
         with self._lock:
             now = self._clock.now()
+            if len(self._unique) >= self._unique_sweep_at:  # amortised: drop closed windows
+                self._unique = {k: v for k, v in self._unique.items() if v[1] > now}
+                self._unique_sweep_at = max(1000, 2 * len(self._unique))
             resolved: list[str] = []
             additions: list[JobEnvelope] = []
             pending: dict[tuple[str, str], tuple[str, datetime]] = {}
@@ -256,11 +263,9 @@ class MemoryJobBackend:
             self._reclaim(now)
             leased: list[JobEnvelope] = []
             running_by_name: dict[str, int] = {}
-            for existing in self._rows.values():
-                if existing.state is JobState.RUNNING:
-                    running_by_name[existing.env.name] = (
-                        running_by_name.get(existing.env.name, 0) + 1
-                    )
+            for job_id in self._running:
+                running_name = self._rows[job_id].env.name
+                running_by_name[running_name] = running_by_name.get(running_name, 0) + 1
             for queue in dict.fromkeys(queues):
                 heap = self._heaps.ready.get(queue)
                 if heap is None:
@@ -277,6 +282,7 @@ class MemoryJobBackend:
                         deferred.append(item)
                         continue
                     row.state = JobState.RUNNING
+                    self._running[job_id] = None
                     row.attempt += 1
                     row.worker_id = worker_id
                     row.started_at = now
@@ -352,7 +358,10 @@ class MemoryJobBackend:
                 row.attempt = max(row.attempt - 1, 0)  # a hand-back is not a failed attempt
                 row.worker_id = None
                 row.lease_expires_at = None
-                self._enqueue_ready(row)
+                if row.cancel_requested:
+                    self._finish(row, JobState.CANCELLED, self._clock.now())
+                else:
+                    self._enqueue_ready(row)
                 released += 1
         return released
 
@@ -446,30 +455,31 @@ class MemoryJobBackend:
     def __repr__(self) -> str:
         return f"<MemoryJobBackend {len(self._rows)} job(s)>"
 
+    # -- recurring schedules ---------------------------------------------
+
     async def acquire_scheduler_lease(self, token: str, *, ttl: float) -> bool:
         with self._lock:
             now = self._clock.now()
-            if ttl <= 0 or (self._scheduler_lease and self._scheduler_lease[1] > now):
+            lease = self._scheduler_lease
+            if ttl <= 0 or (lease is not None and lease[0] != token and lease[1] > now):
                 return False
             self._scheduler_lease = (token, now + timedelta(seconds=ttl))
             return True
 
+    def _leads(self, token: str) -> bool:
+        lease = self._scheduler_lease
+        return lease is not None and lease[0] == token and lease[1] > self._clock.now()
+
     async def renew_scheduler_lease(self, token: str, *, ttl: float) -> bool:
         with self._lock:
-            now = self._clock.now()
-            if (
-                ttl <= 0
-                or not self._scheduler_lease
-                or self._scheduler_lease[0] != token
-                or self._scheduler_lease[1] <= now
-            ):
+            if ttl <= 0 or not self._leads(token):
                 return False
-            self._scheduler_lease = (token, now + timedelta(seconds=ttl))
+            self._scheduler_lease = (token, self._clock.now() + timedelta(seconds=ttl))
             return True
 
     async def release_scheduler_lease(self, token: str) -> bool:
         with self._lock:
-            if not self._scheduler_lease or self._scheduler_lease[0] != token:
+            if self._scheduler_lease is None or self._scheduler_lease[0] != token:
                 return False
             self._scheduler_lease = None
             return True
@@ -479,20 +489,16 @@ class MemoryJobBackend:
             return self._schedule_cursors.get(schedule_id)
 
     async def set_schedule_cursor(self, schedule_id: str, occurrence: datetime) -> None:
-        if occurrence.tzinfo is None or occurrence.utcoffset() is None:
-            raise ValueError("occurrence must be timezone-aware")
+        instant = require_aware(occurrence)
         with self._lock:
-            self._schedule_cursors[schedule_id] = occurrence
+            self._schedule_cursors[schedule_id] = instant
 
     async def advance_schedule_cursor(
         self, schedule_id: str, occurrence: datetime, token: str
     ) -> bool:
-        if occurrence.tzinfo is None or occurrence.utcoffset() is None:
-            raise ValueError("occurrence must be timezone-aware")
-        instant = occurrence.astimezone(UTC)
+        instant = require_aware(occurrence)
         with self._lock:
-            lease = self._scheduler_lease
-            if lease is None or lease[0] != token or lease[1] <= self._clock.now():
+            if not self._leads(token):
                 return False
             self._schedule_cursors[schedule_id] = max(
                 instant, self._schedule_cursors.get(schedule_id, instant)
@@ -502,34 +508,12 @@ class MemoryJobBackend:
     async def persist_schedule_occurrence(
         self, schedule_id: str, occurrence: datetime, envelope: JobEnvelope, token: str
     ) -> bool:
-        if occurrence.tzinfo is None or occurrence.utcoffset() is None:
-            raise ValueError("occurrence must be timezone-aware")
-        instant = occurrence.astimezone(UTC)
+        instant = require_aware(occurrence)
         with self._lock:
-            lease = self._scheduler_lease
-            if lease is None or lease[0] != token or lease[1] <= self._clock.now():
+            if not self._leads(token):
                 return False
-            key = (schedule_id, instant)
-            if key in self._schedule_occurrences:
-                return True
-            if instant <= self._schedule_cursors.get(
-                schedule_id, instant - timedelta(microseconds=1)
-            ):
-                return True
-            if envelope.id in self._rows:
-                self._schedule_occurrences[key] = envelope.id
-            else:
-                self._seq += 1
-                row = _Row(
-                    env=envelope, seq=self._seq, state=JobState.QUEUED, run_at=envelope.run_at
-                )
-                self._rows[envelope.id] = row
-                if envelope.run_at is not None and envelope.run_at > self._clock.now():
-                    self._enqueue_scheduled(row, envelope.run_at)
-                else:
-                    self._enqueue_ready(row)
-                self._schedule_occurrences[key] = envelope.id
-            self._schedule_cursors[schedule_id] = max(
-                instant, self._schedule_cursors.get(schedule_id, instant)
-            )
+            cursor = self._schedule_cursors.get(schedule_id)
+            if cursor is None or instant > cursor:
+                await self.push([envelope])
+                self._schedule_cursors[schedule_id] = instant
             return True

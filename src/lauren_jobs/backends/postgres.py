@@ -1,334 +1,491 @@
-"""PostgreSQL-backed shared job storage using asyncpg.
+"""PostgreSQL-backed shared job storage using asyncpg (``pip install "lauren-jobs[postgres]"``).
 
-Install ``lauren-jobs[postgres]``. Rows are locked with ``FOR UPDATE SKIP LOCKED``
-when leased, so independent workers cannot receive the same delivery.
+Rows are leased with ``FOR UPDATE SKIP LOCKED``, so workers neither block each
+other nor receive the same delivery. Leases, due times and uniqueness windows are
+measured with the **database clock**: a worker whose own clock is wrong cannot
+steal a lease or start a job early. Every operation is one transaction; a caller
+cancelled half-way leaves nothing leased.
 """
 
 from __future__ import annotations
 
-import base64
+import asyncio
+import contextlib
 import json
-from collections.abc import Mapping, Sequence
+import re
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 from .._types import HeartbeatResult, JobEnvelope, JobError, JobRecord, JobState
+from ._shared import check_keep_results, require_aware, unique_digest
 
 try:
     import asyncpg
 except ImportError as exc:  # pragma: no cover - optional extra
     raise ImportError("PostgresJobBackend requires asyncpg; install lauren-jobs[postgres]") from exc
 
+#: PostgreSQL truncates identifiers at 63 bytes; the longest suffix added below is 13.
+_TABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,49}\Z")
+_BATCH = 500
+_PRUNE_EVERY = 100
+_LEADER = "leader"
+
+_ENVELOPE_COLUMNS = (
+    "id, name, queue, payload, enqueued_at, max_attempts, priority, run_at, attempt, unique_key, "
+    "request_id, traceparent, lease_seconds, unique_ttl, unique_on_conflict, v, payload_version, "
+    "max_concurrency"
+)
+
 
 class PostgresJobBackend:
-    """Durable backend backed by a PostgreSQL table; accepts a pool or DSN."""
+    """A durable, shared backend on PostgreSQL 14 or newer; pass an ``asyncpg`` pool or a ``dsn``.
+
+    A pool created from ``dsn`` is closed with the app; an injected ``pool`` stays
+    yours. ``table`` names the job table; ``<table>_unique`` and
+    ``<table>_scheduler`` sit beside it, so apps using different tables are fully
+    independent. The tables are created on first use. Pass ``create_tables=False``
+    when the application role may not run DDL, and apply :meth:`schema_sql` from a
+    migration instead.
+    """
 
     name = "postgres"
     shared = True
     supports_workers = True
 
     def __init__(
-        self, pool: Any = None, *, dsn: str | None = None, table: str = "lauren_jobs"
+        self,
+        pool: Any = None,
+        *,
+        dsn: str | None = None,
+        table: str = "lauren_jobs",
+        create_tables: bool = True,
     ) -> None:
-        if not table.replace("_", "").isalnum():
-            raise ValueError("table must be a simple SQL identifier")
+        if (pool is None) == (not dsn):
+            raise ValueError("provide a PostgreSQL pool or dsn (exactly one)")
+        if not isinstance(table, str) or not _TABLE_NAME.match(table):
+            raise ValueError(
+                "table must be a simple SQL identifier (ASCII letters, digits and underscores, at "
+                f"most 50 characters, not starting with a digit), got {table!r}"
+            )
         self._pool = pool
         self._owns_pool = pool is None
         self._dsn = dsn
-        self._table = table
+        self._name = table
+        self._t = f'"{table}"'
+        self._uniq = f'"{table}_unique"'
+        self._sched = f'"{table}_scheduler"'
+        self._create_tables = create_tables
         self._ready = False
+        self._setup = asyncio.Lock()
+        self._keep_results = 10_000
+        self._until_prune = 1  # the first finished job prunes, so short-lived workers do it too
 
-    @asynccontextmanager
-    async def _connection(self) -> Any:
-        if self._pool is None:
-            if not self._dsn:
-                raise ValueError("provide a PostgreSQL pool or dsn")
-            self._pool = await asyncpg.create_pool(self._dsn)
-        conn = await self._pool.acquire()
-        try:
-            yield conn
-        finally:
-            await self._pool.release(conn)
+    def set_keep_results(self, limit: int) -> None:
+        """Set the number of succeeded/cancelled job records retained."""
+        self._keep_results = check_keep_results(limit)
+        self._until_prune = 1
 
-    async def close(self) -> None:
-        """Close an internally-created pool; injected pools remain caller-owned."""
-        if self._owns_pool and self._pool is not None:
-            await self._pool.close()
-            self._pool = None
-            self._ready = False
+    # -- lifecycle -------------------------------------------------------
+
+    @classmethod
+    def schema_sql(cls, table: str = "lauren_jobs") -> str:
+        """The DDL this backend needs, for deployments that run migrations themselves."""
+        if not _TABLE_NAME.match(table):
+            raise ValueError(f"table must be a simple SQL identifier, got {table!r}")
+        return f"""
+CREATE TABLE IF NOT EXISTS "{table}" (
+    id text PRIMARY KEY,
+    seq bigint GENERATED ALWAYS AS IDENTITY,
+    name text NOT NULL,
+    queue text NOT NULL,
+    state text NOT NULL,
+    priority bigint NOT NULL,
+    payload bytea NOT NULL,
+    payload_version integer NOT NULL,
+    v integer NOT NULL,
+    enqueued_at timestamptz NOT NULL,
+    run_at timestamptz,
+    started_at timestamptz,
+    finished_at timestamptz,
+    attempt integer NOT NULL,
+    max_attempts integer NOT NULL,
+    max_concurrency integer,
+    lease_seconds double precision,
+    worker_id text,
+    lease_expires_at timestamptz,
+    cancel_requested boolean NOT NULL DEFAULT false,
+    last_error text,
+    result bytea,
+    unique_key text,
+    unique_ttl double precision,
+    unique_on_conflict text NOT NULL,
+    request_id text,
+    traceparent text
+);
+CREATE INDEX IF NOT EXISTS "{table}_ready" ON "{table}" (queue, priority DESC, seq)
+    WHERE state = 'queued' AND max_concurrency IS NULL;
+CREATE INDEX IF NOT EXISTS "{table}_capped" ON "{table}" (queue, name, priority DESC, seq)
+    WHERE state = 'queued' AND max_concurrency IS NOT NULL;
+CREATE INDEX IF NOT EXISTS "{table}_due" ON "{table}" (run_at) WHERE state = 'scheduled';
+CREATE INDEX IF NOT EXISTS "{table}_leases" ON "{table}" (lease_expires_at)
+    WHERE state = 'running';
+CREATE INDEX IF NOT EXISTS "{table}_finished" ON "{table}" (finished_at DESC, seq DESC)
+    WHERE state IN ('succeeded', 'cancelled');
+CREATE INDEX IF NOT EXISTS "{table}_dead" ON "{table}" (finished_at DESC, seq DESC)
+    WHERE state = 'dead';
+CREATE TABLE IF NOT EXISTS "{table}_unique" (
+    digest text PRIMARY KEY,
+    job_id text NOT NULL,
+    expires_at timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS "{table}_unique_exp" ON "{table}_unique" (expires_at);
+CREATE TABLE IF NOT EXISTS "{table}_scheduler" (
+    id text PRIMARY KEY,
+    token text,
+    expires_at timestamptz,
+    occurrence timestamptz
+);
+"""
+
+    async def _ensure(self) -> Any:
+        """The pool, connected and with its tables in place."""
+        if self._ready:
+            return self._pool
+        async with self._setup:  # concurrent first calls must not build two pools
+            if self._ready:
+                return self._pool
+            if self._pool is None:
+                self._pool = await asyncpg.create_pool(
+                    self._dsn, min_size=1, max_size=10, command_timeout=60
+                )
+            if self._create_tables:
+                async with self._pool.acquire() as conn, conn.transaction():
+                    # CREATE ... IF NOT EXISTS still races between processes: serialise it.
+                    await conn.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                        f"lauren-jobs:ddl:{self._name}",
+                    )
+                    if await conn.fetchval("SELECT to_regclass($1)", self._sched) is None:
+                        await conn.execute(self.schema_sql(self._name))
+            self._ready = True
+            return self._pool
 
     async def initialize(self) -> None:
-        """Create the durable job table and its scheduling index (safe to repeat)."""
-        async with self._connection() as conn:
-            await conn.execute(f"""CREATE TABLE IF NOT EXISTS {self._table} (
-                id text PRIMARY KEY, queue text NOT NULL, state text NOT NULL,
-                data jsonb NOT NULL, priority integer NOT NULL, enqueued_at timestamptz NOT NULL,
-                run_at timestamptz, worker_id text, lease_expires_at timestamptz,
-                attempt integer NOT NULL DEFAULT 0, finished_at timestamptz,
-                unique_name text, unique_key text, unique_until timestamptz)""")
-            await conn.execute(
-                f"CREATE INDEX IF NOT EXISTS {self._table}_fetch_idx ON {self._table}(queue,state,priority DESC,enqueued_at)"
-            )
-        self._ready = True
+        """Connect and create the tables and indexes (safe to repeat)."""
+        await self._ensure()
 
-    async def _ensure(self) -> None:
-        if not self._ready:
-            await self.initialize()
+    async def startup(self) -> None:
+        """Connect when the app starts, so a bad DSN or missing privilege fails there."""
+        await self._ensure()
+
+    async def aclose(self) -> None:
+        """Close the pool this backend created; an injected pool stays open."""
+        async with self._setup:
+            if self._owns_pool and self._pool is not None:
+                pool, self._pool, self._ready = self._pool, None, False
+                await pool.close()
+
+    @asynccontextmanager
+    async def _connection(self) -> AsyncGenerator[Any, None]:
+        pool = await self._ensure()
+        async with pool.acquire() as conn:
+            yield conn
+
+    @asynccontextmanager
+    async def _transaction(self) -> AsyncGenerator[Any, None]:
+        # READ COMMITTED explicitly: each statement after taking a lock must see fresh rows.
+        async with self._connection() as conn, conn.transaction(isolation="read_committed"):
+            yield conn
+
+    # -- encoding --------------------------------------------------------
 
     @staticmethod
-    def _data(env: JobEnvelope) -> dict[str, Any]:
-        return {
-            "id": env.id,
-            "name": env.name,
-            "queue": env.queue,
-            "payload": base64.b64encode(env.payload).decode("ascii"),
-            "enqueued_at": env.enqueued_at.isoformat(),
-            "run_at": env.run_at.isoformat() if env.run_at else None,
-            "attempt": env.attempt,
-            "max_attempts": env.max_attempts,
-            "priority": env.priority,
-            "unique_key": env.unique_key,
-            "unique_ttl": env.unique_ttl,
-            "unique_on_conflict": env.unique_on_conflict,
-            "request_id": env.request_id,
-            "traceparent": env.traceparent,
-            "lease": env.lease,
-            "v": env.v,
-            "payload_version": env.payload_version,
-            "max_concurrency": env.max_concurrency,
-        }
+    def _envelope(row: Any) -> JobEnvelope:
+        return JobEnvelope(
+            id=row["id"],
+            name=row["name"],
+            queue=row["queue"],
+            payload=bytes(row["payload"]),
+            enqueued_at=row["enqueued_at"],
+            max_attempts=row["max_attempts"],
+            priority=row["priority"],
+            run_at=row["run_at"],
+            attempt=row["attempt"],
+            unique_key=row["unique_key"],
+            request_id=row["request_id"],
+            traceparent=row["traceparent"],
+            lease=row["lease_seconds"],
+            unique_ttl=row["unique_ttl"],
+            unique_on_conflict=row["unique_on_conflict"],
+            v=row["v"],
+            payload_version=row["payload_version"],
+            max_concurrency=row["max_concurrency"],
+        )
 
-    def _record(self, row: Any) -> JobRecord:
-        d = row["data"] if isinstance(row["data"], dict) else json.loads(row["data"])
-        err = d.get("last_error")
-        error = (
-            JobError(
-                err["code"],
-                err["type"],
-                err["message"],
-                err.get("traceback"),
-                datetime.fromisoformat(err["at"]) if err.get("at") else None,
+    @staticmethod
+    def _record(row: Any) -> JobRecord:
+        error: JobError | None = None
+        if row["last_error"]:
+            data = json.loads(row["last_error"])
+            at = data.get("at")
+            error = JobError(
+                data["code"],
+                data["type"],
+                data["message"],
+                data.get("traceback"),
+                None if at is None else datetime.fromisoformat(at),
             )
-            if err
-            else None
-        )
         return JobRecord(
-            d["id"],
-            d["name"],
-            d["queue"],
-            JobState(row["state"]),
-            row["attempt"],
-            d["max_attempts"],
-            d["priority"],
-            datetime.fromisoformat(d["enqueued_at"]),
-            datetime.fromisoformat(d["run_at"]) if d.get("run_at") else None,
-            datetime.fromisoformat(d["started_at"]) if d.get("started_at") else None,
-            row["finished_at"],
-            error,
-            row["worker_id"],
-            row["lease_expires_at"],
-            bool(d.get("cancel_requested")),
-            base64.b64decode(d["payload"]),
-            bytes.fromhex(d["result"]) if d.get("result") else None,
-            d.get("request_id"),
-            d.get("traceparent"),
-            payload_version=int(d.get("payload_version", 1)),
+            id=row["id"],
+            name=row["name"],
+            queue=row["queue"],
+            state=JobState(row["state"]),
+            attempt=row["attempt"],
+            max_attempts=row["max_attempts"],
+            priority=row["priority"],
+            enqueued_at=row["enqueued_at"],
+            run_at=row["run_at"],
+            started_at=row["started_at"],
+            finished_at=row["finished_at"],
+            last_error=error,
+            worker_id=row["worker_id"],
+            lease_expires_at=row["lease_expires_at"],
+            cancel_requested=row["cancel_requested"],
+            payload_json=bytes(row["payload"]),
+            result=None if row["result"] is None else bytes(row["result"]),
+            request_id=row["request_id"],
+            traceparent=row["traceparent"],
+            payload_version=row["payload_version"],
         )
+
+    # -- enqueueing ------------------------------------------------------
+
+    async def _insert(self, conn: Any, envelopes: Sequence[JobEnvelope]) -> None:
+        try:
+            await conn.executemany(
+                f"INSERT INTO {self._t} ({_ENVELOPE_COLUMNS}, state) VALUES "
+                "($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9, $10, $11, $12, $13, $14, $15, $16, "
+                "$17, $18, CASE WHEN $8::timestamptz > now() THEN 'scheduled' ELSE 'queued' END)",
+                [
+                    (
+                        env.id,
+                        env.name,
+                        env.queue,
+                        env.payload,
+                        env.enqueued_at,
+                        env.max_attempts,
+                        env.priority,
+                        env.run_at,
+                        env.attempt,
+                        env.unique_key,
+                        env.request_id,
+                        env.traceparent,
+                        env.lease,
+                        env.unique_ttl,
+                        env.unique_on_conflict,
+                        env.v,
+                        env.payload_version,
+                        env.max_concurrency,
+                    )
+                    for env in envelopes
+                ],
+            )
+        except asyncpg.UniqueViolationError as exc:
+            raise ValueError("push() got a job id that already exists") from exc
 
     async def push(self, envelopes: Sequence[JobEnvelope]) -> None:
-        await self._ensure()
-        if len({e.id for e in envelopes}) != len(envelopes):
-            raise ValueError("duplicate job id")
-        async with self._connection() as c, c.transaction():
-            now = datetime.now(UTC)
-            for e in envelopes:
-                state = JobState.SCHEDULED if e.run_at and e.run_at > now else JobState.QUEUED
-                try:
-                    await c.execute(
-                        f"INSERT INTO {self._table}(id,queue,state,data,priority,enqueued_at,run_at,attempt,unique_name,unique_key,unique_until) VALUES($1,$2,$3,$4::jsonb,$5,$6,$7,$8,$9,$10,$11)",
-                        e.id,
-                        e.queue,
-                        state.value,
-                        json.dumps(self._data(e)),
-                        e.priority,
-                        e.enqueued_at,
-                        e.run_at,
-                        e.attempt,
-                        e.name,
-                        e.unique_key,
-                        now + timedelta(seconds=e.unique_ttl) if e.unique_ttl else None,
-                    )
-                except asyncpg.UniqueViolationError as exc:
-                    raise ValueError(f"job id already exists: {e.id}") from exc
+        if envelopes:
+            async with self._transaction() as conn:
+                await self._insert(conn, envelopes)
 
     async def push_unique(self, envelopes: Sequence[JobEnvelope]) -> list[str]:
-        await self._ensure()
-        ids = []
-        async with self._connection() as c, c.transaction():
-            for e in envelopes:
-                if e.unique_key:
-                    await c.execute(
-                        "SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))",
-                        e.name,
-                        e.unique_key,
-                    )
-                old = (
-                    await c.fetchrow(
-                        f"SELECT id FROM {self._table} WHERE unique_name=$1 AND unique_key=$2 AND unique_until>now() AND state IN ('queued','scheduled','running') FOR UPDATE",
-                        e.name,
-                        e.unique_key,
-                    )
-                    if e.unique_key
-                    else None
+        """Atomically enqueue a batch with TTL-scoped ``(job name, key)`` uniqueness."""
+        if not envelopes:
+            return []
+        digests = [unique_digest(env) for env in envelopes]
+        resolved = [env.id for env in envelopes]
+        # Claim in digest order: two batches with the same keys then never deadlock.
+        order = sorted(
+            (digest, index) for index, digest in enumerate(digests) if digest is not None
+        )
+        async with self._transaction() as conn:
+            for digest, index in order:
+                env = envelopes[index]
+                owner = await self._claim(conn, digest, env)
+                if owner != env.id:
+                    if env.unique_on_conflict == "reject":
+                        raise ValueError(
+                            f"unique job conflict for {env.name!r} key {env.unique_key!r}"
+                        )
+                    resolved[index] = owner
+            await self._insert(
+                conn,
+                [env for env, owner in zip(envelopes, resolved, strict=True) if owner == env.id],
+            )
+        await self._maybe_prune()
+        return resolved
+
+    async def _claim(self, conn: Any, digest: str, env: JobEnvelope) -> str:
+        """Open the uniqueness window for ``env``, or return the job that already holds it."""
+        while True:
+            owner = await conn.fetchval(
+                f"INSERT INTO {self._uniq} AS u (digest, job_id, expires_at) "
+                "VALUES ($1, $2, clock_timestamp() + make_interval(secs => $3)) "
+                "ON CONFLICT (digest) DO UPDATE SET job_id = EXCLUDED.job_id, "
+                "expires_at = EXCLUDED.expires_at WHERE u.expires_at <= clock_timestamp() "
+                "RETURNING job_id",
+                digest,
+                env.id,
+                env.unique_ttl,
+            )
+            if owner is None:
+                owner = await conn.fetchval(
+                    f"SELECT job_id FROM {self._uniq} WHERE digest = $1", digest
                 )
-                if old:
-                    if e.unique_on_conflict == "reject":
-                        raise ValueError("active unique job already exists")
-                    ids.append(old["id"])
-                    continue
-                now = datetime.now(UTC)
-                state = JobState.SCHEDULED if e.run_at and e.run_at > now else JobState.QUEUED
-                await c.execute(
-                    f"INSERT INTO {self._table}(id,queue,state,data,priority,enqueued_at,run_at,attempt,unique_name,unique_key,unique_until) VALUES($1,$2,$3,$4::jsonb,$5,$6,$7,$8,$9,$10,$11)",
-                    e.id,
-                    e.queue,
-                    state.value,
-                    json.dumps(self._data(e)),
-                    e.priority,
-                    e.enqueued_at,
-                    e.run_at,
-                    e.attempt,
-                    e.name,
-                    e.unique_key,
-                    now + timedelta(seconds=e.unique_ttl) if e.unique_ttl else None,
-                )
-                ids.append(e.id)
-        return ids
+            if owner is not None:  # None: the window expired and was pruned in between
+                return str(owner)
+
+    # -- leasing ---------------------------------------------------------
+
+    async def _reclaim(self, conn: Any) -> None:
+        await conn.execute(
+            f"""
+WITH expired AS MATERIALIZED (
+    SELECT id FROM {self._t} WHERE state = 'running' AND lease_expires_at <= now()
+    ORDER BY lease_expires_at LIMIT 100 FOR UPDATE SKIP LOCKED
+)
+UPDATE {self._t} AS j SET
+    state = CASE WHEN j.cancel_requested THEN 'cancelled'
+        WHEN j.attempt >= j.max_attempts THEN 'dead' ELSE 'queued' END,
+    finished_at = CASE WHEN j.cancel_requested OR j.attempt >= j.max_attempts THEN now() END,
+    last_error = json_build_object('code', 'lease_expired', 'type', 'LeaseExpired', 'at', now(),
+        'message', 'the lease of attempt ' || j.attempt || ' expired on worker '
+            || COALESCE(j.worker_id, '?'))::text,
+    worker_id = NULL, lease_expires_at = NULL
+FROM expired WHERE j.id = expired.id"""
+        )
+
+    async def _capped_names(self, conn: Any, queue: str) -> list[str]:
+        """Job types with a ``max_concurrency`` waiting in ``queue`` (one index probe per type)."""
+        waiting = (
+            f"SELECT name FROM {self._t} WHERE queue = $1 AND state = 'queued' "
+            "AND max_concurrency IS NOT NULL"
+        )
+        rows = await conn.fetch(
+            f"WITH RECURSIVE n AS ((({waiting}) ORDER BY name LIMIT 1) UNION ALL "
+            f"SELECT ({waiting} AND name > n.name ORDER BY name LIMIT 1) FROM n "
+            "WHERE n.name IS NOT NULL) SELECT name FROM n WHERE name IS NOT NULL",
+            queue,
+        )
+        return [row["name"] for row in rows]
+
+    async def _candidates(self, conn: Any, queue: str, limit: int) -> list[str]:
+        """Lock and return the ids to lease from one queue, best first."""
+        columns = f"SELECT id, priority, seq, max_concurrency FROM {self._t}"
+        capped = await self._capped_names(conn, queue)
+        if capped:
+            # Counting running jobs and leasing another must be one step across workers.
+            await conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                f"lauren-jobs:cap:{self._name}",
+            )
+        rows = list(
+            await conn.fetch(
+                f"{columns} WHERE queue = $1 AND state = 'queued' AND max_concurrency IS NULL "
+                "ORDER BY priority DESC, seq LIMIT $2 FOR UPDATE SKIP LOCKED",
+                queue,
+                limit,
+            )
+        )
+        for name in capped:
+            running = await conn.fetchval(
+                f"SELECT count(*) FROM {self._t} WHERE state = 'running' AND name = $1", name
+            )
+            waiting = await conn.fetch(
+                f"{columns} WHERE queue = $1 AND name = $2 AND state = 'queued' "
+                "AND max_concurrency IS NOT NULL "
+                "ORDER BY priority DESC, seq LIMIT $3 FOR UPDATE SKIP LOCKED",
+                queue,
+                name,
+                limit,
+            )
+            for row in waiting:
+                if running >= row["max_concurrency"]:
+                    break
+                rows.append(row)
+                running += 1
+        rows.sort(key=lambda row: (-row["priority"], row["seq"]))
+        return [row["id"] for row in rows[:limit]]
 
     async def fetch(
         self, queues: Sequence[str], *, limit: int, lease: float, worker_id: str
     ) -> list[JobEnvelope]:
-        await self._ensure()
-        if limit <= 0 or not queues:
+        if limit < 1 or not queues:
             return []
-        now = datetime.now(UTC)
-        out = []
-        async with self._connection() as c, c.transaction():
-            # Serialize admission decisions across workers; predicate counts are not row-locked.
-            await c.execute("SELECT pg_advisory_xact_lock(hashtext($1))", self._table + ":fetch")
-            await c.execute(
-                f"UPDATE {self._table} SET state=CASE WHEN COALESCE((data->>'cancel_requested')::boolean,false) THEN 'cancelled' WHEN attempt >= (data->>'max_attempts')::int THEN 'dead' ELSE 'queued' END, worker_id=NULL, lease_expires_at=NULL, finished_at=CASE WHEN COALESCE((data->>'cancel_requested')::boolean,false) OR attempt >= (data->>'max_attempts')::int THEN $1 ELSE NULL END, data=data || jsonb_build_object('last_error',jsonb_build_object('code','lease_expired','type','LeaseExpired','message','job lease expired','at',$1)) WHERE state='running' AND lease_expires_at <= $1",
-                now,
-            )
-            running = await c.fetch(
-                f"SELECT data->>'name' AS name,count(*) AS n FROM {self._table} WHERE state='running' GROUP BY data->>'name'"
-            )
-            running_by_name = {r["name"]: r["n"] for r in running}
-            rows = await c.fetch(
-                f"SELECT * FROM {self._table} WHERE queue=ANY($1::text[]) AND state='queued' ORDER BY array_position($1::text[],queue), priority DESC,enqueued_at FOR UPDATE SKIP LOCKED",
-                list(queues),
-            )
-            for r in rows:
-                if len(out) >= limit:
+        leased: list[JobEnvelope] = []
+        async with self._transaction() as conn:
+            await self._reclaim(conn)
+            for queue in dict.fromkeys(queues):
+                if len(leased) >= limit:
                     break
-                d = r["data"] if isinstance(r["data"], dict) else json.loads(r["data"])
-                name = d["name"]
-                cap = d.get("max_concurrency")
-                if cap is not None and running_by_name.get(name, 0) >= cap:
+                ids = await self._candidates(conn, queue, limit - len(leased))
+                if not ids:
                     continue
-                d["attempt"] = r["attempt"] + 1
-                d["started_at"] = now.isoformat()
-                await c.execute(
-                    f"UPDATE {self._table} SET state='running',attempt=attempt+1,worker_id=$2,lease_expires_at=$3,data=$4::jsonb WHERE id=$1",
-                    r["id"],
+                rows = await conn.fetch(
+                    f"UPDATE {self._t} SET state = 'running', attempt = attempt + 1, worker_id = $2, "
+                    "started_at = clock_timestamp(), lease_expires_at = clock_timestamp() "
+                    "+ make_interval(secs => COALESCE(lease_seconds, $3)) "
+                    f"WHERE id = ANY($1::text[]) RETURNING {_ENVELOPE_COLUMNS}",
+                    ids,
                     worker_id,
-                    now + timedelta(seconds=d.get("lease") or lease),
-                    json.dumps(d),
+                    float(lease),
                 )
-                out.append(
-                    JobEnvelope(
-                        id=d["id"],
-                        name=d["name"],
-                        queue=d["queue"],
-                        payload=base64.b64decode(d["payload"]),
-                        enqueued_at=datetime.fromisoformat(d["enqueued_at"]),
-                        max_attempts=d["max_attempts"],
-                        priority=d["priority"],
-                        run_at=datetime.fromisoformat(d["run_at"]) if d.get("run_at") else None,
-                        attempt=d["attempt"],
-                        unique_key=d.get("unique_key"),
-                        request_id=d.get("request_id"),
-                        traceparent=d.get("traceparent"),
-                        lease=d.get("lease"),
-                        unique_ttl=d.get("unique_ttl"),
-                        unique_on_conflict=d.get("unique_on_conflict", "ignore"),
-                        v=d["v"],
-                        payload_version=int(d.get("payload_version", 1)),
-                        max_concurrency=d.get("max_concurrency"),
-                    )
-                )
-                running_by_name[name] = running_by_name.get(name, 0) + 1
-        return out
+                by_id = {row["id"]: row for row in rows}
+                leased.extend(self._envelope(by_id[job_id]) for job_id in ids)
+        return leased
 
-    async def get(self, job_id: str) -> JobRecord | None:
-        await self._ensure()
-        async with self._connection() as c:
-            r = await c.fetchrow(f"SELECT * FROM {self._table} WHERE id=$1", job_id)
-        return self._record(r) if r else None
+    async def heartbeat(
+        self, job_ids: Sequence[str], *, lease: float, worker_id: str
+    ) -> HeartbeatResult:
+        if not job_ids:
+            return HeartbeatResult()
+        async with self._connection() as conn:
+            rows = await conn.fetch(
+                f"UPDATE {self._t} SET lease_expires_at = clock_timestamp() "
+                "+ make_interval(secs => COALESCE(lease_seconds, $3)) "
+                "WHERE id = ANY($1::text[]) AND state = 'running' AND worker_id = $2 "
+                "RETURNING id, cancel_requested",
+                list(job_ids),
+                worker_id,
+                float(lease),
+            )
+        held = {row["id"]: row["cancel_requested"] for row in rows}
+        return HeartbeatResult(
+            cancel_requested=frozenset(job_id for job_id, flag in held.items() if flag),
+            lost=frozenset(job_id for job_id in job_ids if job_id not in held),
+        )
 
-    async def _transition(
-        self,
-        jid: str,
-        worker: str,
-        attempt: int,
-        state: str,
-        *,
-        data_update: dict[str, Any] | None = None,
-        run_at: datetime | None = None,
-        finished: datetime | None = None,
-        attempt_count: int | None = None,
-    ) -> JobState | None:
-        await self._ensure()
-        async with self._connection() as c, c.transaction():
-            r = await c.fetchrow(f"SELECT * FROM {self._table} WHERE id=$1 FOR UPDATE", jid)
-            if (
-                not r
-                or r["state"] != "running"
-                or r["worker_id"] != worker
-                or r["attempt"] != attempt
-            ):
-                return None
-            d = r["data"] if isinstance(r["data"], dict) else json.loads(r["data"])
-            d.update(data_update or {})
-            target = (
-                JobState.CANCELLED.value
-                if d.get("cancel_requested") and state in ("queued", "scheduled", "dead")
-                else state
-            )
-            await c.execute(
-                f"UPDATE {self._table} SET state=$2,data=$3::jsonb,worker_id=NULL,lease_expires_at=NULL,run_at=$4,finished_at=$5,attempt=COALESCE($6,attempt) WHERE id=$1",
-                jid,
-                target,
-                json.dumps(d),
-                run_at,
-                finished,
-                attempt_count,
-            )
-            return JobState(target)
+    # -- finishing -------------------------------------------------------
 
     async def complete(
         self, job_id: str, *, worker_id: str, attempt: int, result: bytes | None = None
     ) -> bool:
-        state = await self._transition(
-            job_id,
-            worker_id,
-            attempt,
-            "succeeded",
-            data_update={"result": result.hex() if result is not None else None},
-            finished=datetime.now(UTC),
-        )
-        return state == JobState.SUCCEEDED
+        async with self._connection() as conn:
+            done = await conn.fetchval(
+                f"UPDATE {self._t} SET state = 'succeeded', finished_at = now(), worker_id = NULL, "
+                "lease_expires_at = NULL, result = $4 "
+                "WHERE id = $1 AND state = 'running' AND worker_id = $2 AND attempt = $3 RETURNING id",
+                job_id,
+                worker_id,
+                attempt,
+                result,
+            )
+        if done is None:
+            return False
+        await self._maybe_prune()
+        return True
 
     async def fail(
         self,
@@ -339,267 +496,252 @@ class PostgresJobBackend:
         error: JobError,
         retry_at: datetime | None,
     ) -> JobState | None:
-        now = datetime.now(UTC)
-        state = (
-            JobState.DEAD
-            if retry_at is None
-            else JobState.SCHEDULED
-            if retry_at > now
-            else JobState.QUEUED
-        )
-        data = {
-            "last_error": {
+        # ASCII JSON in a text column: a NUL byte in a message stays the escape \\u0000,
+        # which jsonb would reject (and the failure could then never be recorded).
+        data = json.dumps(
+            {
                 "code": error.code,
                 "type": error.type,
                 "message": error.message,
                 "traceback": error.traceback,
-                "at": error.at.isoformat() if error.at else None,
+                "at": None if error.at is None else error.at.isoformat(),
             }
-        }
-        return await self._transition(
-            job_id,
-            worker_id,
-            attempt,
-            state.value,
-            data_update=data,
-            run_at=retry_at,
-            finished=now if state is JobState.DEAD else None,
         )
-
-    async def heartbeat(
-        self, job_ids: Sequence[str], *, lease: float, worker_id: str
-    ) -> HeartbeatResult:
-        cancel = set()
-        lost = set()
-        now = datetime.now(UTC)
-        await self._ensure()
-        async with self._connection() as c:
-            for jid in job_ids:
-                current = await c.fetchrow(f"SELECT attempt FROM {self._table} WHERE id=$1", jid)
-                r = await c.fetchrow(
-                    f"UPDATE {self._table} SET lease_expires_at=$4 WHERE id=$1 AND state='running' AND worker_id=$2 AND attempt=$3 RETURNING data",
-                    jid,
-                    worker_id,
-                    current["attempt"] if current else -1,
-                    now + timedelta(seconds=lease),
-                )
-                if not r:
-                    lost.add(jid)
-                elif (r["data"] if isinstance(r["data"], dict) else json.loads(r["data"])).get(
-                    "cancel_requested"
-                ):
-                    cancel.add(jid)
-        return HeartbeatResult(frozenset(cancel), frozenset(lost))
+        async with self._connection() as conn:
+            state = await conn.fetchval(
+                f"""
+UPDATE {self._t} SET
+    state = CASE WHEN cancel_requested THEN 'cancelled' WHEN $5::timestamptz IS NULL THEN 'dead'
+        WHEN $5::timestamptz > now() THEN 'scheduled' ELSE 'queued' END,
+    finished_at = CASE WHEN cancel_requested OR $5::timestamptz IS NULL THEN now() END,
+    run_at = COALESCE($5::timestamptz, run_at),
+    last_error = $4, worker_id = NULL, lease_expires_at = NULL
+WHERE id = $1 AND state = 'running' AND worker_id = $2 AND attempt = $3
+RETURNING state""",
+                job_id,
+                worker_id,
+                attempt,
+                data,
+                retry_at,
+            )
+        return None if state is None else JobState(state)
 
     async def release(self, job_ids: Sequence[str], *, worker_id: str) -> int:
-        n = 0
-        for jid in job_ids:
-            r = await self.get(jid)
-            if (
-                r
-                and r.state is JobState.RUNNING
-                and r.worker_id == worker_id
-                and await self._transition(
-                    jid,
-                    worker_id,
-                    r.attempt,
-                    "queued",
-                    data_update={"attempt": max(0, r.attempt - 1)},
-                    attempt_count=max(0, r.attempt - 1),
-                )
-            ):
-                n += 1
-        return n
+        if not job_ids:
+            return 0
+        async with self._connection() as conn:
+            rows = await conn.fetch(
+                f"UPDATE {self._t} SET "
+                "state = CASE WHEN cancel_requested THEN 'cancelled' ELSE 'queued' END, "
+                "finished_at = CASE WHEN cancel_requested THEN now() END, "
+                "attempt = GREATEST(attempt - 1, 0), worker_id = NULL, lease_expires_at = NULL "
+                "WHERE id = ANY($1::text[]) AND state = 'running' AND worker_id = $2 RETURNING id",
+                list(job_ids),
+                worker_id,
+            )
+        return len(rows)
 
     async def cancel(self, job_id: str) -> bool:
-        await self._ensure()
-        async with self._connection() as c, c.transaction():
-            r = await c.fetchrow(f"SELECT * FROM {self._table} WHERE id=$1 FOR UPDATE", job_id)
-            if not r:
-                return False
-            d = r["data"] if isinstance(r["data"], dict) else json.loads(r["data"])
-            if r["state"] == "running":
-                d["cancel_requested"] = True
-                await c.execute(
-                    f"UPDATE {self._table} SET data=$2::jsonb WHERE id=$1", job_id, json.dumps(d)
-                )
-                return True
-            if r["state"] not in ("queued", "scheduled"):
-                return False
-            await c.execute(
-                f"UPDATE {self._table} SET state='cancelled',finished_at=$2 WHERE id=$1",
+        async with self._connection() as conn:
+            state = await conn.fetchval(
+                f"UPDATE {self._t} SET "
+                "cancel_requested = cancel_requested OR state = 'running', "
+                "finished_at = CASE WHEN state = 'running' THEN NULL ELSE now() END, "
+                "state = CASE WHEN state = 'running' THEN state ELSE 'cancelled' END "
+                "WHERE id = $1 AND state IN ('queued', 'scheduled', 'running') RETURNING state",
                 job_id,
-                datetime.now(UTC),
             )
-            return True
+        if state == JobState.CANCELLED.value:
+            await self._maybe_prune()
+        return state is not None
+
+    async def _maybe_prune(self) -> None:
+        """Every so often, drop finished jobs beyond ``keep_results`` and closed uniqueness windows."""
+        self._until_prune -= 1
+        if self._until_prune > 0:
+            return
+        self._until_prune = max(1, min(_PRUNE_EVERY, self._keep_results // 10))
+        # Housekeeping only: its failure must not turn a recorded result into an error.
+        with contextlib.suppress(asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
+            await self.prune()
+
+    async def prune(self) -> int:
+        """Apply retention now; return how many finished jobs were removed."""
+        removed = 0
+        while True:
+            async with self._connection() as conn:
+                rows = await conn.fetch(
+                    f"WITH old AS MATERIALIZED (SELECT id FROM {self._t} "
+                    "WHERE state IN ('succeeded', 'cancelled') ORDER BY finished_at DESC, seq DESC "
+                    f"OFFSET $1 LIMIT {_BATCH} FOR UPDATE SKIP LOCKED) "
+                    f"DELETE FROM {self._t} AS j USING old WHERE j.id = old.id RETURNING j.id",
+                    self._keep_results,
+                )
+                windows = await conn.fetch(
+                    f"WITH old AS MATERIALIZED (SELECT digest FROM {self._uniq} "
+                    f"WHERE expires_at <= now() LIMIT {_BATCH} FOR UPDATE SKIP LOCKED) "
+                    f"DELETE FROM {self._uniq} AS u USING old WHERE u.digest = old.digest "
+                    "RETURNING u.digest"
+                )
+            removed += len(rows)
+            if len(rows) < _BATCH and len(windows) < _BATCH:
+                return removed
+
+    # -- inspection and maintenance --------------------------------------
+
+    async def get(self, job_id: str) -> JobRecord | None:
+        async with self._connection() as conn:
+            row = await conn.fetchrow(f"SELECT * FROM {self._t} WHERE id = $1", job_id)
+        return None if row is None else self._record(row)
 
     async def promote_scheduled(self, now: datetime) -> int:
-        await self._ensure()
-        async with self._connection() as c:
-            r = await c.execute(
-                f"UPDATE {self._table} SET state='queued' WHERE state='scheduled' AND run_at<=$1",
-                now,
-            )
-        return int(r.split()[-1])
+        """Queue due jobs: due by ``now`` *and* by the database clock, so a fast worker clock is harmless."""
+        total = 0
+        while True:
+            async with self._transaction() as conn:
+                if total == 0:
+                    await self._reclaim(conn)
+                rows = await conn.fetch(
+                    f"WITH due AS MATERIALIZED (SELECT id FROM {self._t} "
+                    "WHERE state = 'scheduled' AND run_at <= LEAST($1::timestamptz, now()) "
+                    f"ORDER BY run_at LIMIT {_BATCH} FOR UPDATE SKIP LOCKED) "
+                    f"UPDATE {self._t} AS j SET state = 'queued' FROM due WHERE j.id = due.id "
+                    "RETURNING j.id",
+                    now,
+                )
+            total += len(rows)
+            if len(rows) < _BATCH:
+                return total
 
     async def dead(self, *, name: str | None = None, limit: int = 100) -> list[JobRecord]:
-        await self._ensure()
-        async with self._connection() as c:
-            rows = await c.fetch(
-                f"SELECT * FROM {self._table} WHERE state='dead' AND ($1::text IS NULL OR data->>'name'=$1) ORDER BY finished_at DESC LIMIT $2",
+        async with self._connection() as conn:
+            rows = await conn.fetch(
+                f"SELECT * FROM {self._t} WHERE state = 'dead' AND ($1::text IS NULL OR name = $1) "
+                "ORDER BY finished_at DESC, seq DESC LIMIT $2",
                 name,
-                limit,
+                max(limit, 0),
             )
-        return [self._record(r) for r in rows]
+        return [self._record(row) for row in rows]
+
+    async def purge_dead(self) -> int:
+        """Remove dead-letter records and return the number deleted."""
+        async with self._connection() as conn:
+            status = await conn.execute(f"DELETE FROM {self._t} WHERE state = 'dead'")
+        return int(status.split()[-1])
 
     async def requeue_dead(self, job_ids: Sequence[str]) -> int:
-        await self._ensure()
-        async with self._connection() as c:
-            r = await c.execute(
-                f"UPDATE {self._table} SET state='queued',attempt=0,finished_at=NULL WHERE id=ANY($1::text[]) AND state='dead'",
+        async with self._connection() as conn:
+            status = await conn.execute(
+                f"UPDATE {self._t} SET state = 'queued', attempt = 0, finished_at = NULL, "
+                "started_at = NULL, run_at = NULL, cancel_requested = false "
+                "WHERE id = ANY($1::text[]) AND state = 'dead'",
                 list(set(job_ids)),
             )
-        return int(r.split()[-1])
+        return int(status.split()[-1])
 
     async def stats(self, queue: str | None = None) -> Mapping[str, Mapping[str, int]]:
-        await self._ensure()
-        async with self._connection() as c:
-            rows = await c.fetch(
-                f"SELECT queue,state,count(*) n FROM {self._table} WHERE ($1::text IS NULL OR queue=$1) GROUP BY queue,state",
+        async with self._connection() as conn:
+            rows = await conn.fetch(
+                f"SELECT queue, state, count(*) AS n FROM {self._t} "
+                "WHERE ($1::text IS NULL OR queue = $1) GROUP BY queue, state",
                 queue,
             )
-        out = {}
-        for r in rows:
-            out.setdefault(r["queue"], {s.value: 0 for s in JobState})[r["state"]] = r["n"]
-        return out
+        counts: dict[str, dict[str, int]] = {}
+        for row in rows:
+            per_state = counts.setdefault(row["queue"], {item.value: 0 for item in JobState})
+            per_state[row["state"]] = row["n"]
+        return counts
+
+    # -- recurring schedules ---------------------------------------------
 
     async def acquire_scheduler_lease(self, token: str, *, ttl: float) -> bool:
-        await self._ensure()
-        async with self._connection() as c, c.transaction():
-            await c.execute(
-                "CREATE TABLE IF NOT EXISTS lauren_jobs_scheduler (id text PRIMARY KEY, token text, expires_at timestamptz, cursor timestamptz)"
-            )
-            row = await c.fetchrow(
-                "SELECT token,expires_at FROM lauren_jobs_scheduler WHERE id='leader' FOR UPDATE"
-            )
-            if row and row["expires_at"] and row["expires_at"] > datetime.now(UTC):
-                return False
-            await c.execute(
-                "INSERT INTO lauren_jobs_scheduler(id,token,expires_at) VALUES('leader',$1,$2) ON CONFLICT(id) DO UPDATE SET token=$1,expires_at=$2",
+        if ttl <= 0:
+            return False
+        async with self._connection() as conn:
+            row = await conn.fetchval(
+                f"INSERT INTO {self._sched} AS s (id, token, expires_at) "
+                "VALUES ($1, $2, clock_timestamp() + make_interval(secs => $3)) "
+                "ON CONFLICT (id) DO UPDATE SET token = EXCLUDED.token, "
+                "expires_at = EXCLUDED.expires_at WHERE s.token IS NULL OR s.token = EXCLUDED.token "
+                "OR s.expires_at <= clock_timestamp() RETURNING id",
+                _LEADER,
                 token,
-                datetime.now(UTC) + timedelta(seconds=ttl),
+                float(ttl),
             )
-            return True
+        return row is not None
 
     async def renew_scheduler_lease(self, token: str, *, ttl: float) -> bool:
-        await self._ensure()
-        async with self._connection() as c:
-            result = await c.execute(
-                "UPDATE lauren_jobs_scheduler SET expires_at=$2 WHERE id='leader' AND token=$1 AND expires_at>now()",
+        if ttl <= 0:
+            return False
+        async with self._connection() as conn:
+            row = await conn.fetchval(
+                f"UPDATE {self._sched} "
+                "SET expires_at = clock_timestamp() + make_interval(secs => $3) "
+                "WHERE id = $1 AND token = $2 AND expires_at > clock_timestamp() RETURNING id",
+                _LEADER,
                 token,
-                datetime.now(UTC) + timedelta(seconds=ttl),
+                float(ttl),
             )
-        return result.endswith("1")
+        return row is not None
 
     async def release_scheduler_lease(self, token: str) -> bool:
-        await self._ensure()
-        async with self._connection() as c:
-            result = await c.execute(
-                "UPDATE lauren_jobs_scheduler SET token=NULL,expires_at=NULL WHERE id='leader' AND token=$1",
+        async with self._connection() as conn:
+            row = await conn.fetchval(
+                f"UPDATE {self._sched} SET token = NULL, expires_at = NULL "
+                "WHERE id = $1 AND token = $2 RETURNING id",
+                _LEADER,
                 token,
             )
-        return result.endswith("1")
+        return row is not None
 
     async def get_schedule_cursor(self, schedule_id: str) -> datetime | None:
-        await self._ensure()
-        async with self._connection() as c:
-            row = await c.fetchrow(
-                "SELECT cursor FROM lauren_jobs_scheduler WHERE id=$1", "cursor:" + schedule_id
+        async with self._connection() as conn:
+            value: datetime | None = await conn.fetchval(
+                f"SELECT occurrence FROM {self._sched} WHERE id = $1", f"cursor:{schedule_id}"
             )
-        return row["cursor"] if row else None
+        return value
 
     async def set_schedule_cursor(self, schedule_id: str, occurrence: datetime) -> None:
-        await self._ensure()
-        async with self._connection() as c:
-            await c.execute(
-                "INSERT INTO lauren_jobs_scheduler(id,cursor) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET cursor=GREATEST(lauren_jobs_scheduler.cursor,EXCLUDED.cursor)",
-                "cursor:" + schedule_id,
-                occurrence,
+        instant = require_aware(occurrence)
+        async with self._connection() as conn:
+            await conn.execute(
+                f"INSERT INTO {self._sched} (id, occurrence) VALUES ($1, $2) "
+                "ON CONFLICT (id) DO UPDATE SET occurrence = EXCLUDED.occurrence",
+                f"cursor:{schedule_id}",
+                instant,
             )
 
-    async def persist_schedule_occurrence(
-        self, schedule_id: str, occurrence: datetime, envelope: JobEnvelope, token: str
+    async def _advance(
+        self, schedule_id: str, occurrence: datetime, envelope: JobEnvelope | None, token: str
     ) -> bool:
-        await self._ensure()
-        async with self._connection() as c, c.transaction():
-            lease = await c.fetchrow(
-                "SELECT token,expires_at FROM lauren_jobs_scheduler WHERE id='leader' FOR UPDATE"
+        instant = require_aware(occurrence)
+        async with self._transaction() as conn:
+            # The row lock keeps leadership ours until this transaction ends.
+            leading = await conn.fetchval(
+                f"SELECT id FROM {self._sched} WHERE id = $1 AND token = $2 "
+                "AND expires_at > clock_timestamp() FOR UPDATE",
+                _LEADER,
+                token,
             )
-            if (
-                not lease
-                or lease["token"] != token
-                or not lease["expires_at"]
-                or lease["expires_at"] <= datetime.now(UTC)
-            ):
+            if leading is None:
                 return False
-            cursor = await c.fetchrow(
-                "SELECT cursor FROM lauren_jobs_scheduler WHERE id=$1 FOR UPDATE",
-                "cursor:" + schedule_id,
+            moved = await conn.fetchval(
+                f"INSERT INTO {self._sched} AS s (id, occurrence) VALUES ($1, $2) "
+                "ON CONFLICT (id) DO UPDATE SET occurrence = EXCLUDED.occurrence "
+                "WHERE s.occurrence < EXCLUDED.occurrence RETURNING id",
+                f"cursor:{schedule_id}",
+                instant,
             )
-            if cursor and cursor["cursor"] and cursor["cursor"] >= occurrence.astimezone(UTC):
-                return True
-            sid = "occurrence:" + schedule_id + ":" + occurrence.astimezone(UTC).isoformat()
-            prior = await c.fetchrow(
-                "SELECT id FROM lauren_jobs_scheduler WHERE id=$1 FOR UPDATE", sid
-            )
-            if not prior:
-                state = (
-                    JobState.SCHEDULED
-                    if envelope.run_at and envelope.run_at > datetime.now(UTC)
-                    else JobState.QUEUED
-                )
-                await c.execute(
-                    f"INSERT INTO {self._table}(id,queue,state,data,priority,enqueued_at,run_at,attempt) VALUES($1,$2,$3,$4::jsonb,$5,$6,$7,$8) ON CONFLICT(id) DO NOTHING",
-                    envelope.id,
-                    envelope.queue,
-                    state.value,
-                    json.dumps(self._data(envelope)),
-                    envelope.priority,
-                    envelope.enqueued_at,
-                    envelope.run_at,
-                    envelope.attempt,
-                )
-                await c.execute(
-                    "INSERT INTO lauren_jobs_scheduler(id,token) VALUES($1,$2)", sid, envelope.id
-                )
-            await c.execute(
-                "INSERT INTO lauren_jobs_scheduler(id,cursor) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET cursor=GREATEST(lauren_jobs_scheduler.cursor,EXCLUDED.cursor)",
-                "cursor:" + schedule_id,
-                occurrence,
-            )
-            return True
+            if moved is not None and envelope is not None:
+                await self._insert(conn, [envelope])
+        return True
 
     async def advance_schedule_cursor(
         self, schedule_id: str, occurrence: datetime, token: str
     ) -> bool:
-        if occurrence.tzinfo is None or occurrence.utcoffset() is None:
-            raise ValueError("occurrence must be timezone-aware")
-        await self._ensure()
-        async with self._connection() as c, c.transaction():
-            lease = await c.fetchrow(
-                "SELECT token,expires_at FROM lauren_jobs_scheduler WHERE id='leader' FOR UPDATE"
-            )
-            if (
-                not lease
-                or lease["token"] != token
-                or not lease["expires_at"]
-                or lease["expires_at"] <= datetime.now(UTC)
-            ):
-                return False
-            await c.execute(
-                "INSERT INTO lauren_jobs_scheduler(id,cursor) VALUES($1,$2) "
-                "ON CONFLICT(id) DO UPDATE SET cursor=GREATEST(lauren_jobs_scheduler.cursor,EXCLUDED.cursor)",
-                "cursor:" + schedule_id,
-                occurrence.astimezone(UTC),
-            )
-            return True
+        return await self._advance(schedule_id, occurrence, None, token)
+
+    async def persist_schedule_occurrence(
+        self, schedule_id: str, occurrence: datetime, envelope: JobEnvelope, token: str
+    ) -> bool:
+        return await self._advance(schedule_id, occurrence, envelope, token)

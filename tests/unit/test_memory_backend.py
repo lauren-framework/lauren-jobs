@@ -223,3 +223,13 @@ async def test_schedule_occurrence_is_token_fenced_atomic_and_idempotent() -> No
     assert not await backend.persist_schedule_occurrence(
         "s", occurrence + timedelta(seconds=1), _env("next", clock), "leader"
     )
+
+
+async def test_closed_uniqueness_windows_are_dropped() -> None:
+    clock = ManualClock()
+    backend = MemoryJobBackend(clock=clock)
+    for n in range(1000):
+        await backend.push_unique([_env(f"a{n}", clock, unique_key=f"k{n}", unique_ttl=1)])
+    await clock.advance(2)
+    await backend.push_unique([_env("last", clock, unique_key="k", unique_ttl=1)])
+    assert len(backend._unique) == 1

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from lauren import LaurenApp, module
+from lauren import LaurenApp, LaurenFactory, injectable, module
+from lauren.exceptions import StartupError
 from lauren.scheduling import ManualClock
 
 from lauren_jobs import (
@@ -19,6 +21,8 @@ from lauren_jobs import (
     JobsRuntime,
     JobState,
     MemoryJobBackend,
+    job,
+    on_job,
 )
 from tests.support import (
     ALL_JOBS,
@@ -396,3 +400,197 @@ async def test_job_context_basics() -> None:
     await ctx.heartbeat()  # no worker: a no-op
     ctx._mark_cancelled()
     assert ctx.cancelled is True
+
+
+async def test_a_short_backend_outage_does_not_rerun_a_finished_job() -> None:
+    clock = ManualClock()
+    backend = HostileBackend(clock)
+    async with started(_module(backend, clock)) as app:
+        rt, queue, rec = await _parts(app)
+        ref = await queue.enqueue(Greet("once"))
+        backend.complete_mode = "raise"
+
+        async def recover() -> None:
+            while not rec.calls:
+                await asyncio.sleep(0)
+            await asyncio.sleep(0.02)
+            backend.complete_mode = "ok"
+
+        healer = asyncio.create_task(recover())
+        assert await rt.drain() == 1
+        await healer
+        record = await queue.get(ref.id)
+        assert record is not None and record.state is JobState.SUCCEEDED
+
+
+async def test_stop_when_empty_does_not_mistake_an_outage_for_an_empty_queue() -> None:
+    clock = ManualClock()
+    backend = HostileBackend(clock)
+    async with started(_module(backend, clock)) as app:
+        rt, queue, rec = await _parts(app)
+        await queue.enqueue(Greet("later"))
+        backend.fetch_errors = 1
+        supervisor = rt.new_supervisor(rt.worker_options(stop_when_empty=True, poll_interval=1.0))
+        run = asyncio.ensure_future(supervisor.run())
+        async with asyncio.timeout(TIMEOUT):
+            while not run.done():
+                await clock.advance(1.0)
+                await asyncio.sleep(0)
+        assert (await run).processed == 1 and rec.calls == [("later", 1)]
+
+
+async def test_heartbeats_follow_a_job_lease_shorter_than_the_workers() -> None:
+    @job(name="edge.short-lease", lease=6.0, max_attempts=3)
+    @dataclass(frozen=True)
+    class ShortLease:
+        pass
+
+    gate = asyncio.Event()
+    runs: list[int] = []
+
+    @injectable()
+    class ShortHandler:
+        @on_job(ShortLease)
+        async def run(self, payload: ShortLease, ctx: JobContext) -> None:
+            runs.append(ctx.attempt)
+            await gate.wait()
+
+    clock = ManualClock()
+    backend = HostileBackend(clock)
+
+    @module(
+        imports=[JobsModule.for_root(backend=backend, jobs=[ShortLease], clock=clock, lease=60.0)],
+        providers=[ShortHandler],
+    )
+    class ShortApp:
+        pass
+
+    async with started(ShortApp) as app:
+        rt = await app.container.resolve(JobsRuntime)
+        queue = await app.container.resolve(JobQueue)
+        supervisor = rt.new_supervisor(rt.worker_options(concurrency=2, poll_interval=1.0))
+        run = asyncio.ensure_future(supervisor.run())
+        for _ in range(5):
+            await asyncio.sleep(0)  # the heartbeat loop already sleeps for the long interval
+        ref = await queue.enqueue(ShortLease())
+        async with asyncio.timeout(TIMEOUT):
+            while not runs:
+                await asyncio.sleep(0)
+        for _ in range(20):  # past three of the job's leases, under one worker lease
+            await clock.advance(1.0)
+            for _ in range(5):
+                await asyncio.sleep(0)
+        assert runs == [1]  # beating every 60 s / 3 let the lease expire and ran it twice
+        gate.set()
+        supervisor.request_stop()
+        await asyncio.wait_for(run, TIMEOUT)
+        record = await queue.get(ref.id)
+        assert record is not None and record.state is JobState.SUCCEEDED and record.attempt == 1
+
+
+async def test_a_job_leased_but_not_started_when_the_drain_ends_is_released(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = ManualClock()
+    backend = HostileBackend(clock)
+    async with started(_module(backend, clock)) as app:
+        rt, queue, rec = await _parts(app)
+        ref = await queue.enqueue(Greet("never"))
+        supervisor = rt.new_supervisor(rt.worker_options(drain_timeout=0.0))
+
+        async def give_up_at_once(tasks: Any, **_: Any) -> Any:
+            return set(), set(tasks)
+
+        await supervisor._poll()  # leases the job; its task has not had a turn yet
+        with monkeypatch.context() as patch:
+            patch.setattr(asyncio, "wait", give_up_at_once)
+            await supervisor._drain()
+        record = await queue.get(ref.id)
+        assert record is not None and record.state is JobState.QUEUED and record.attempt == 0
+        assert supervisor._report.released == 1 and rec.calls == []
+
+
+async def test_a_superseded_attempt_neither_releases_nor_hides_the_new_one() -> None:
+    clock = ManualClock()
+    backend = HostileBackend(clock)
+    async with started(_module(backend, clock, lease=30.0)) as app:
+        rt, queue, rec = await _parts(app)
+        ref = await queue.enqueue(Defiant())
+        supervisor = rt.new_supervisor(rt.worker_options(concurrency=2), worker_id="same")
+        await supervisor._poll()
+        await asyncio.wait_for(rec.started.wait(), TIMEOUT)
+        await clock.advance(31.0)  # the event loop was stuck: no heartbeat got out
+        first = rt.executor._running[ref.id]
+        rec.started.clear()
+        await supervisor._poll()  # and the same worker wins its own job back
+        await asyncio.wait_for(rec.started.wait(), TIMEOUT)
+        told = [first.cancelled]
+        old, new = supervisor._inflight
+        old.cancel()
+        await asyncio.gather(old, return_exceptions=True)
+        assert told == [True]  # the old attempt was told
+        record = await queue.get(ref.id)
+        assert record is not None and record.state is JobState.RUNNING and record.attempt == 2
+        assert ref.id in rt.executor._running  # still reachable for cancel / lost-lease flags
+        rec.gate.set()
+        await asyncio.wait_for(new, TIMEOUT)
+        record = await queue.get(ref.id)
+        assert record is not None and record.state is JobState.SCHEDULED  # it failed, once
+
+
+async def test_shutdown_lets_running_jobs_report_before_the_backend_closes() -> None:
+    clock = ManualClock()
+
+    class Closing(HostileBackend):
+        async def complete(self, job_id: str, **kw: Any) -> bool:
+            assert not self.closed, "the backend was closed under a running job"
+            return await super().complete(job_id, **kw)
+
+    backend = Closing(clock)
+    async with started(_module(backend, clock)) as app:
+        rt, queue, rec = await _parts(app)
+        ref = await queue.enqueue(Blocking())
+        run = asyncio.ensure_future(rt.new_supervisor(rt.worker_options()).run())
+        await asyncio.wait_for(rec.started.wait(), TIMEOUT)
+        asyncio.get_running_loop().call_later(0.05, rec.gate.set)
+    await asyncio.wait_for(run, TIMEOUT)
+    assert backend.closed
+    record = await backend.get(ref.id)
+    assert record is not None and record.state is JobState.SUCCEEDED
+
+
+async def test_for_root_async_backend_is_checked_and_shares_the_clock() -> None:
+    clock = ManualClock()
+
+    def build(backend: Any) -> type:
+        @module(
+            imports=[
+                JobsModule.for_root_async(
+                    backend_factory=lambda: backend, jobs=ALL_JOBS, clock=clock
+                )
+            ],
+            providers=[Handlers, Recorder],
+        )
+        class AsyncApp:
+            pass
+
+        return AsyncApp
+
+    backend = MemoryJobBackend()
+    async with started(build(backend)):
+        assert backend.clock is clock
+    broken = LaurenFactory.create(build(object()))
+    with pytest.raises(StartupError, match="does not implement the JobBackend protocol"):
+        await broken.startup()
+
+
+async def test_enqueue_rejects_bad_queue_and_priority() -> None:
+    clock = ManualClock()
+    async with started(_module(HostileBackend(clock), clock)) as app:
+        _, queue, _ = await _parts(app)
+        for bad in ("", "a b", 3):
+            with pytest.raises(ValueError, match="queue="):
+                await queue.enqueue(Greet("x"), queue=bad)  # ty: ignore[invalid-argument-type]
+        for bad in (True, 1.5, "1"):
+            with pytest.raises(TypeError, match="priority="):
+                await queue.enqueue(Greet("x"), priority=bad)  # ty: ignore[invalid-argument-type]

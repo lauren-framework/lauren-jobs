@@ -26,7 +26,12 @@ from __future__ import annotations
 
 from importlib.metadata import PackageNotFoundError, version
 
-from ._adapter import NullRequestContextAdapter, RequestContextAdapter, RequestMeta
+from ._adapter import (
+    LaurenRequestContextAdapter,
+    NullRequestContextAdapter,
+    RequestContextAdapter,
+    RequestMeta,
+)
 from ._backend import JobBackend
 from ._backoff import Backoff
 from ._context import JobContext
@@ -97,6 +102,7 @@ __all__ = [
     "JobsRuntime",
     "JobsSettings",
     "JobsTelemetry",
+    "LaurenRequestContextAdapter",
     "MemoryJobBackend",
     "NullJobsTelemetry",
     "NullRequestContextAdapter",

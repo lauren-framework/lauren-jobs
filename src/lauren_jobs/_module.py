@@ -9,8 +9,8 @@ from typing import Any, Literal
 from lauren import module, use_factory, use_value
 from lauren.scheduling import Clock, ManualClock, ServiceContext, SystemClock, hosted_service
 
-from ._adapter import NullRequestContextAdapter, RequestContextAdapter
-from ._backend import JobBackend
+from ._adapter import LaurenRequestContextAdapter, RequestContextAdapter
+from ._backend import JobBackend, check_backend_protocol
 from ._commands import JobsAdminCommands, JobsCommands
 from ._errors import JOBS_CONFIG, startup_error
 from ._queue import JobQueue
@@ -21,39 +21,9 @@ from ._telemetry import JobsTelemetry, NullJobsTelemetry
 from .backends import InlineJobBackend, MemoryJobBackend
 from .testing import JobsTester
 
-_BACKEND_METHODS = (
-    "push",
-    "push_unique",
-    "fetch",
-    "heartbeat",
-    "complete",
-    "fail",
-    "release",
-    "cancel",
-    "get",
-    "promote_scheduled",
-    "dead",
-    "requeue_dead",
-    "stats",
-    "acquire_scheduler_lease",
-    "renew_scheduler_lease",
-    "release_scheduler_lease",
-    "get_schedule_cursor",
-    "set_schedule_cursor",
-    "advance_schedule_cursor",
-    "persist_schedule_occurrence",
-)
-
 
 def _check_backend(backend: Any, *, embedded: Workers | None) -> None:
-    missing = [name for name in _BACKEND_METHODS if not callable(getattr(backend, name, None))]
-    if missing:
-        raise startup_error(
-            JOBS_CONFIG,
-            f"JobsModule: backend {backend!r} does not implement the JobBackend protocol "
-            f"(missing: {', '.join(missing)})",
-            missing=missing,
-        )
+    check_backend_protocol(backend)
     if embedded is not None and not getattr(backend, "supports_workers", False):
         raise startup_error(
             JOBS_CONFIG,
@@ -100,7 +70,7 @@ def _settings(
             f"JobsModule: keep_results= must be an integer >= 0, got {keep_results!r}",
             option="keep_results",
         )
-    adapter = request_context if request_context is not None else NullRequestContextAdapter()
+    adapter = request_context if request_context is not None else LaurenRequestContextAdapter()
     if not (
         callable(getattr(adapter, "capture", None)) and callable(getattr(adapter, "activate", None))
     ):
@@ -220,7 +190,10 @@ class JobsModule:
             poll_interval: Idle sleep of workers started without their own ``Workers``.
             clock: A ``lauren.scheduling.Clock`` for delays, leases and backoff
                 (a ``ManualClock`` in tests); a memory backend adopts it.
-            request_context: An adapter that carries request ids into jobs.
+            request_context: What carries request ids and traces into jobs (default:
+                lauren's own request context; ``NullRequestContextAdapter()`` opts out).
+            telemetry: Tracing hooks, e.g. ``OpenTelemetryJobsTelemetry()`` (default: none).
+            keep_results: How many finished (succeeded or cancelled) jobs stay readable.
             commands: Register the ``jobs:*`` commands (default).
 
         Everything that can be checked without the provider graph is checked here
@@ -361,8 +334,6 @@ class JobsAdminModule:
 
     @classmethod
     def for_root(cls, jobs_module: type) -> type:
-        from lauren import module
-
         @module(imports=[jobs_module], providers=[JobsAdminCommands])
         class _JobsAdminModule:
             pass

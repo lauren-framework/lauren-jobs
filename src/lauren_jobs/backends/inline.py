@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import UTC, datetime
 from typing import Literal
 
 from lauren.scheduling import Clock
@@ -56,18 +55,3 @@ class InlineJobBackend(MemoryJobBackend):
         await super().push(envelopes)
         with self._lock:
             self._history.extend(envelopes)
-
-
-    async def persist_schedule_occurrence(
-        self, schedule_id: str, occurrence: datetime, envelope: JobEnvelope, token: str
-    ) -> bool:
-        key = (schedule_id, occurrence.astimezone(UTC))
-        with self._lock:
-            already_persisted = key in self._schedule_occurrences
-        stored = await super().persist_schedule_occurrence(
-            schedule_id, occurrence, envelope, token
-        )
-        if stored and not already_persisted:
-            with self._lock:
-                self._history.append(envelope)
-        return stored

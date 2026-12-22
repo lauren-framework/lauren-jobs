@@ -79,8 +79,8 @@ class JobQueue:
         ``unique_key`` overrides the key produced by ``@job(unique=...)``. When
         the job has no ``Unique`` policy this argument is recorded but not used
         for deduplication.
-        ``request_id`` / ``traceparent`` default to what the request-context
-        adapter captures (nothing, in 0.1.0).
+        ``request_id`` / ``traceparent`` default to those of the request being
+        served (see :class:`~lauren_jobs.LaurenRequestContextAdapter`).
 
         Raises ``TypeError`` for a payload whose type is not a registered job,
         and ``ValueError`` for bad ``delay`` / ``run_at`` values.
@@ -120,6 +120,12 @@ class JobQueue:
             raise ValueError("pass delay= or run_at=, not both")
         if run_at is not None and (run_at.tzinfo is None or run_at.utcoffset() is None):
             raise ValueError("run_at= must be a timezone-aware datetime")
+        if priority is not None and (isinstance(priority, bool) or not isinstance(priority, int)):
+            raise TypeError(f"priority= must be an integer, got {priority!r}")
+        if queue is not None and (
+            not isinstance(queue, str) or not queue or any(ch.isspace() for ch in queue)
+        ):
+            raise ValueError(f"queue= must be a non-empty name without whitespace, got {queue!r}")
         now = rt.clock.now()
         due: datetime | None = None
         if delay is not None:
@@ -154,7 +160,8 @@ class JobQueue:
                     request_id=request_id if request_id is not None else captured.request_id,
                     traceparent=traceparent
                     if traceparent is not None
-                    else (captured.traceparent or rt.telemetry.capture_traceparent()),
+                    # A real tracer's current span beats the inbound header lauren parsed.
+                    else (rt.telemetry.capture_traceparent() or captured.traceparent),
                     lease=meta.lease,
                 )
             )
@@ -278,13 +285,15 @@ class JobQueue:
             return initial
 
         async def poll() -> JobRecord:
+            pause = 0.01
             while True:
                 record = await self.get(job_id)
                 if record is None:
                     raise LookupError(f"unknown job {job_id!r}")
                 if record.state.terminal:
                     return record
-                await asyncio.sleep(0.01)
+                await asyncio.sleep(pause)
+                pause = min(pause * 1.5, 0.5)  # do not hammer a remote backend for a long job
 
         if timeout is None:
             return await poll()

@@ -296,7 +296,7 @@ def test_validate_jobs_requires_exactly_one_jobs_module() -> None:
         LaurenFactory.create(Twice)
 
 
-async def test_unique_declaration_logs_a_warning_and_is_not_enforced() -> None:
+async def test_unique_declaration_is_enforced() -> None:
     from datetime import timedelta
 
     from lauren_jobs import Unique
