@@ -172,7 +172,7 @@ def main() -> None:
                 parts.append(heading + "\n")
             else:
                 parts.append(_format_symbol(entry))
-        out.write_text("\n".join(parts), encoding="utf-8")
+        out.write_text("\n".join(parts).rstrip() + "\n", encoding="utf-8")
         print(f"  wrote {out.relative_to(Path.cwd())}")
     print(f"Generated {len(PAGES)} reference page(s) in {OUTPUT_DIR.relative_to(Path.cwd())}")
 
