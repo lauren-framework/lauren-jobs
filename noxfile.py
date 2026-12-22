@@ -19,7 +19,7 @@ import nox
 
 PRIMARY_PYTHON = "3.12"
 # ADAPT: keep this list in step with `requires-python` in pyproject.toml.
-SUPPORTED_PYTHONS = ["3.11", "3.12", "3.13", "3.14"]
+SUPPORTED_PYTHONS = ["3.11", "3.12", "3.13", "3.14", "3.15"]
 
 nox.options.default_venv_backend = "uv"
 # Reusing virtualenvs keeps a warm default run under a minute; the `uv sync` inside
